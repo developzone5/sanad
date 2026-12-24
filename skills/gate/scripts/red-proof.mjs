@@ -2251,7 +2251,19 @@ async function main() {
   }
   // A usage refusal (2026-11-19): nothing ran, and the last line says so in one fixed text the stop hook reads.
   // The refusals that judge the break plan (a find that matches twice, AMBIGUOUS, UNPROVEN) keep their own text.
-  const refuse = (line) => { say(line); say('RED-PROOF: REFUSED — nothing ran'); process.exit(2); };
+  // 2026-12-24 (owner, 1.6.8 item 3: "one pass reads every break and rule and prints all faults together"): a fault of the
+  // break plan is said and kept (fault), and the checks after it still run; the stop comes once, after the last of them.
+  // The first fault decides the exit code and whether the last line is the refusal's, as when it was the only one said.
+  let firstFault = null;
+  let faultKinds = 0;
+  const fault = (code, refused = false) => { faultKinds++; firstFault ??= { code, refused }; };
+  const stop = (code, refused = false) => {
+    firstFault ??= { code, refused };
+    if (faultKinds > 1) say('RED-PROOF: every fault of this break plan is above, each with its correction: correct them together, then run it once more.');
+    if (firstFault.refused) say('RED-PROOF: REFUSED — nothing ran');
+    process.exit(firstFault.code);
+  };
+  const refuse = (line) => { say(line); stop(2, true); };
   // 2026-12-16 (Codex review PR 113, family 9: F10): the tests run only inside --repo. A --cwd outside it ran another
   // folder's tests against this repository's swapped files (or a kept copy's path that does not exist).
   if (repo && opt('--cwd') && !insideRepo(repo, cwdHere)) refuse(`RED-PROOF: --cwd ${opt('--cwd')} is not inside --repo ${repo}: a proof runs its tests only inside its own repository. Nothing ran.`);
@@ -2268,8 +2280,7 @@ async function main() {
     say('   or: red-proof.mjs --repo <path> --warm [--parallel <n>] [--cwd <dir>] -- <executable> [args...]');
     // 2026-12-15 (owner, 1.5.0 item 21): the round of several test commands.
     say('   or: red-proof.mjs --repo <path> [the proof options above] --round <json file: a list of test commands>');
-    say('RED-PROOF: REFUSED — nothing ran');
-    process.exit(2);
+    stop(2, true);
   };
 
   // The kept copies of this repository (see the header): one folder per slot, each with a lock file
@@ -2339,15 +2350,25 @@ async function main() {
   // An entry that is not filled in (2026-11-19: `breaks.mjs seed` writes one entry per new test with file, find and put
   // left empty): each is named, so a half-written list is found at once. An empty put is named only by --check-plan:
   // a real run still takes it (a break that deletes text).
-  if (Array.isArray(breaks)) {
-    const emptyOf = (b) => ['file', 'find', ...(checkPlan ? ['put'] : [])].filter(k => b && !b.single && (b[k] === '' || b[k] == null));
-    const unfilled = breaks.map((b, i) => ({ b, i, empty: emptyOf(b) })).filter(x => x.empty.length);
-    for (const x of unfilled) say(`  BREAK EMPTY ✗ ${x.b.name || `entry ${x.i + 1}`}: its ${x.empty.join(', ')} ${x.empty.length === 1 ? 'is' : 'are'} empty; write the file, the exact text to find and the text to put`);
-    if (unfilled.length) { say(`RED-PROOF: NOT PROVED ✗ — ${unfilled.length} of ${breaks.length} break(s) are not filled in. Nothing ran; files untouched.`); process.exit(2); }
+  if (!Array.isArray(breaks)) { say('RED-PROOF: each break needs file, find, put and a non-empty mustFail list.'); process.exit(2); }
+  const emptyOf = (b) => ['file', 'find', ...(checkPlan ? ['put'] : [])].filter(k => b && !b.single && (b[k] === '' || b[k] == null));
+  const lacksOf = (b) => [...['file', 'find', 'put'].filter(k => typeof b?.[k] !== 'string' || (k === 'find' && !b[k])),
+    ...((plan || !b?.single) && (!Array.isArray(b?.mustFail) || !b.mustFail.length) ? ['mustFail'] : [])];
+  const entryName = (b, i) => b?.name || `entry ${i + 1}`;
+  const unfilled = breaks.map((b, i) => ({ b, i, empty: emptyOf(b) })).filter(x => x.empty.length);
+  for (const x of unfilled) say(`  BREAK EMPTY ✗ ${entryName(x.b, x.i)}: its ${x.empty.join(', ')} ${x.empty.length === 1 ? 'is' : 'are'} empty; write the file, the exact text to find and the text to put`);
+  if (unfilled.length) { say(`RED-PROOF: NOT PROVED ✗ — ${unfilled.length} of ${breaks.length} break(s) are not filled in. Nothing ran; files untouched.`); fault(2); }
+  // What an entry lacks and the EMPTY line above has not named already.
+  const incomplete = breaks.map((b, i) => ({ b, i, lacks: lacksOf(b).filter(k => !emptyOf(b).includes(k)) })).filter(x => x.lacks.length);
+  if (incomplete.length) {
+    for (const x of incomplete) say(`  BREAK INCOMPLETE ✗ ${entryName(x.b, x.i)}: it has no ${x.lacks.join(', no ')}; write ${x.lacks.map(k => (k === 'mustFail' ? 'the list of test titles that must fail' : `the text of its ${k}`)).join(', ')}`);
+    say('RED-PROOF: each break needs file, find, put and a non-empty mustFail list.');
+    fault(2);
   }
-  if (!Array.isArray(breaks) || breaks.some(b => !b || typeof b.file !== 'string' || typeof b.find !== 'string' || !b.find || typeof b.put !== 'string' ||
-    ((plan || !b.single) && (!Array.isArray(b.mustFail) || !b.mustFail.length)))) {
-    say('RED-PROOF: each break needs file, find, put and a non-empty mustFail list.'); process.exit(2);
+  // A plan with such an entry stops after the last check; until then each check reads what the entry does hold.
+  if (firstFault) {
+    const text = (v) => (typeof v === 'string' ? v : '');
+    breaks = breaks.map((b, i) => ({ ...(b && typeof b === 'object' ? b : {}), name: entryName(b, i), file: text(b?.file), find: text(b?.find), mustFail: Array.isArray(b?.mustFail) ? b.mustFail : [] }));
   }
   // --changed-since <ref> (2026-11-16, see the header) picks which of the --breaks run again, so it needs them; its
   // ref is checked below, once git is at hand. The test machine gets the kept breaks in its plan, not the option.
@@ -2355,11 +2376,11 @@ async function main() {
   if (since !== null && !opt('--breaks')) refuse('RED-PROOF: --changed-since needs --breaks: it picks which of those breaks run again. Nothing ran.');
   if (since !== null && (!since || since.startsWith('-'))) refuse('RED-PROOF: --changed-since needs a git ref (a commit, a branch or a tree id). Nothing ran.');
   // A break that puts back its own text changes nothing, so it proves nothing (2026-11-12, S6).
-  const same = breaks.filter(b => b.put === b.find);
+  const same = breaks.filter(b => b.find && b.put === b.find);
   if (same.length) {
     for (const b of same) say(`  BREAK INVALID ✗ ${b.name}: the break changes nothing (its put text is its find text); write a break that changes one rule`);
     say(`RED-PROOF: ${breaks[0].single ? 'NOT RED' : 'NOT PROVED'} ✗ — a break changes nothing, so nothing ran.`);
-    process.exit(1);
+    fault(1);
   }
   const green = opts.includes('--then-green') || Boolean(plan?.green);
   const warm = opts.includes('--warm') || Boolean(plan?.warm);
@@ -2393,16 +2414,15 @@ async function main() {
     const parts = path.relative(repo, path.resolve(repo, String(file).replace(/\\/g, '/'))).split(path.sep).slice(0, -1);
     return parts.map((_, i) => parts.slice(0, i + 1)).find((p) => { try { return fs.lstatSync(path.join(repo, ...p)).isSymbolicLink(); } catch { return false; } });
   };
-  if (repo) for (const f of new Set([...(hasOld ? oldNames : []), ...breaks.map((b) => b.file)])) {
-    const link = behindLink(f);
-    if (link) refuse(`RED-PROOF: SETUP ✗ — ${f} stands behind ${link.join('/')}, which is a link now, so the proof would change files where the link leads. Take ${f} out of the proof, or put a real folder there. Nothing ran.`);
-  }
+  const linked = !repo ? [] : [...new Set([...(hasOld ? oldNames : []), ...breaks.map((b) => b.file)])].map((f) => [f, behindLink(f)]).filter(([, link]) => link);
+  for (const [f, link] of linked) say(`RED-PROOF: SETUP ✗ — ${f} stands behind ${link.join('/')}, which is a link now, so the proof would change files where the link leads. Take ${f} out of the proof, or put a real folder there. Nothing ran.`);
+  if (linked.length) fault(2, true);
   // A plan with no break left to run and no old code still runs green on the test machine (2026-11-16, 2026-12-20).
   if (!repo || !command.length || (oldRef ? !namedFiles.length : false) || (!hasOld && !breaks.length && !warm && !scopeFiltered && !(plan && green))) usage();
-  if (warm && (hasOld || breaks.length)) { say('RED-PROOF: --warm only prepares the kept copies; run it alone, before the proof.'); process.exit(2); }
+  if (warm && (hasOld || breaks.length)) { say('RED-PROOF: --warm only prepares the kept copies; run it alone, before the proof.'); stop(2); }
   // The time each run (and the compile check) may take (2026-11-09: a run hung 25 minutes, unseen).
   const timeoutMin = opt('--timeout-min') === undefined ? 15 : Number(opt('--timeout-min'));
-  if (!(timeoutMin > 0)) { say('RED-PROOF: --timeout-min needs a number of minutes above 0.'); process.exit(2); }
+  if (!(timeoutMin > 0)) { say('RED-PROOF: --timeout-min needs a number of minutes above 0.'); stop(2); }
   const limitMs = Math.round(timeoutMin * 60000);
   // cmd.exe without /c opens a prompt that runs nothing (2026-11-09: Git Bash turned /c into C:/).
   if (/^cmd(?:\.exe)?$/i.test(String(command[0]).split(/[\\/]/).pop()) && !command.slice(1).some(a => /^\/c$/i.test(a))) {
@@ -2448,20 +2468,25 @@ async function main() {
   if (plan?.commit) {
     let there = false;
     try { there = /^[0-9a-f]{7,64}$/i.test(String(plan.commit)) && Boolean(git('cat-file', '-e', plan.commit + '^{commit}')); } catch { /* not there */ }
-    if (!there) { say(`RED-PROOF: the synced commit ${String(plan.commit).slice(0, 12)} is not on this machine; run the proof again (it syncs again).`); process.exit(2); }
+    if (!there) { say(`RED-PROOF: the synced commit ${String(plan.commit).slice(0, 12)} is not on this machine; run the proof again (it syncs again).`); stop(2); }
   }
   // A file as the runs will see it: the synced commit's on the test machine, else the working folder's.
   const textAt = (file) => (plan?.commit ? git('show', `${plan.commit}:${file}`).toString('utf8') : fs.readFileSync(path.join(repo, file), 'utf8'));
+  let misses = 0;
   for (const b of breaks) {
     b.file = b.file.replace(/\\/g, '/');
-    let hits = 0;
-    try { hits = breakHits(textAt(b.file), b.find); } catch { /* no such file */ }
-    if (hits !== 1) { say(`RED-PROOF: ${b.single ? '--find' : `break "${b.name}"`} matches ${hits} time(s) in ${b.file}; it must match exactly once. Nothing changed.`); process.exit(2); }
+    if (!b.file || !b.find) continue;   // named above
+    let hits = 0, there = true;
+    try { hits = breakHits(textAt(b.file), b.find); } catch { there = false; }
+    if (hits === 1) continue;
+    misses++;
+    say(`RED-PROOF: ${b.single ? '--find' : `break "${b.name}"`} matches ${hits} time(s) in ${b.file}; it must match exactly once. Nothing changed.${there ? '' : ' That file cannot be read here: correct its path.'}${there && !hits ? ' Take the text to find from the file as it is now.' : ''}${hits > 1 ? ' Add the lines around it to the text to find.' : ''}`);
   }
+  if (misses) fault(2);
   let oldSha = '';
   if (oldRef) {
     try { oldSha = String(git('rev-parse', '--verify', oldRef + '^{commit}')).trim(); }
-    catch { say(`RED-PROOF: unknown --old ref ${oldRef}`); process.exit(2); }
+    catch { say(`RED-PROOF: unknown --old ref ${oldRef}`); stop(2); }
   }
   // The test files proved, and the files the breaks change: hashed before anything changes.
   const base = opt('--base') || defaultBase(repo);
@@ -2509,7 +2534,7 @@ async function main() {
       const list = (titles) => titles.slice(0, 4).map(t => `"${t}"`).join(', ') + (titles.length > 4 ? ` (+${titles.length - 4} more)` : '');
       for (const u of unclear) say(`  BREAK AMBIGUOUS ✗ ${u.name}: mustFail part "${u.part}" holds new test(s) ${list(u.fresh)} and older test(s) ${list(u.older)}`);
       say('RED-PROOF: NOT PROVED ✗ — every test whose title holds a mustFail part must fail, so each older test above would have to fail under that break too; name each test by words of its own title (a part may still name an older test alone). Nothing ran; files untouched.');
-      process.exit(2);
+      fault(2);
     }
   }
   // A new "nothing happens" check this proof would leave unproven stops here too, before the test machine, the
@@ -2566,7 +2591,7 @@ async function main() {
       for (const l of unproven.slice(0, UNPROVEN_SHOWN)) say(`    ${l.file}:${l.line} — ${l.text.trim().slice(0, 160)} → ${proofHint(l.own)}`);
       if (unproven.length > UNPROVEN_SHOWN) say(`    … and ${unproven.length - UNPROVEN_SHOWN} more line(s) not shown`);
       say('RED-PROOF: NOT PROVED ✗ — pre-review counts a new "nothing happens" check only when a --breaks run caught a break whose mustFail names the test that holds that check; another caught test in the same file does not count. Add a break of each such test\'s rule whose mustFail names that test (a run on the old code does not count for these lines). Nothing ran; files untouched.');
-      process.exit(2);
+      fault(2);
     }
   }
   // 2026-11-23 (owner): each break's file, with the break put in, must parse, before any run (run 3 of the small task: two
@@ -2577,6 +2602,7 @@ async function main() {
     const broken = [], unparsed = new Set();
     let parsed = 0;
     for (const b of breaks) {
+      if (!b.file || !b.find || typeof b.put !== 'string' || emptyOf(b).length) continue;   // named above
       let text;
       try { text = textAt(b.file); } catch { continue; }
       const next = applyBreak(text, b.find, b.put);
@@ -2591,7 +2617,7 @@ async function main() {
       if (problem) broken.push({ b, problem });
     }
     for (const x of broken) say(`  BREAK INVALID ✗ ${x.b.name}: with the break put in, ${x.b.file} does not parse (${x.problem}); write a break that keeps the file valid code`);
-    if (broken.length) { say(`RED-PROOF: NOT PROVED ✗ — ${broken.length} break(s) leave their file unparsable. Nothing ran; files untouched.`); process.exit(2); }
+    if (broken.length) { say(`RED-PROOF: NOT PROVED ✗ — ${broken.length} break(s) leave their file unparsable. Nothing ran; files untouched.`); fault(2); }
     syntaxNote = ` Each break's file was parsed with the break put in (${parsed} parsed${unparsed.size ? `, ${unparsed.size} file(s) not parsed: ${[...unparsed].slice(0, 3).join(', ')}` : ''}): syntax only — a missing name or a type error is not caught here; the run finds those.`;
   }
   // --check-plan ends here (2026-11-19): every check above ran, and nothing else does. One more check is its own:
@@ -2623,9 +2649,10 @@ async function main() {
     if (lost.length) {
       for (const l of lost) say(`  BREAK UNNAMED ✗ ${l.name}: mustFail part "${l.part}" names no test: no test title and no file here holds these words`);
       say('RED-PROOF: NOT PROVED ✗ — every mustFail part must be words of the own title of a test this command runs. Nothing ran; files untouched.');
-      process.exit(2);
+      fault(2);
     }
   }
+  if (firstFault) stop(2);
   if (checkPlan) {
     const count = breaks.filter(x => !x.single).length;
     say(`RED-PROOF: plan checked — ${count} break(s): each is filled in and its find matches once, no mustFail part is ambiguous or names no test, and no new "nothing happens" check is left unproven.${syntaxNote} No run started, no test machine contacted, no copy taken.`);

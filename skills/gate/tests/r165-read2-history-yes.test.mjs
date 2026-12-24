@@ -231,6 +231,9 @@ test('[1.6.5 read 2] the question comes only when the history is the one reason,
   // 2026-12-22 (review of 1.6.5): the clone was only named here and never there; one that is gone is a question of its own now
   // (r165-read3-history-yes.test.mjs), so this one is there.
   const hand = shop({ clone: (p) => { fs.mkdirSync(path.join(p.home, 'mine', '.git'), { recursive: true }); return path.join(p.home, 'mine').replace(/\\/g, '/'); } });
+  // 2026-12-24 (1.6.8 item 1): what the integration branch holds keeps his rules there; what a copy would bring new is asked about
+  // in his clone too (r168-one-question.test.mjs).
+  hand.git('update-ref', 'refs/remotes/origin/staging', 'HEAD');
   assert.equal(due(await hand.start()), 0, 'a clone the owner made');
   // The same history in another repository, with the first one's record beside it: not covered.
   await plain.ask(); await tick(); plain.says(plain.question()); await tick(); plain.typed('yes');

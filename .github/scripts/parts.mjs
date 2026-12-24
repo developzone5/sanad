@@ -38,6 +38,7 @@ export const PARTS = [
     'r165-compact-rails.test.mjs', 'r165-fix-hidden-help.test.mjs', 'r165-fix-scanner.test.mjs',
     'r165-read2-sync-exit.test.mjs', 'r165-read3-hook-timer.test.mjs', 'r165-read3-long-command.test.mjs',
     'r165-read3-scanner.test.mjs', 'r165-read3-state-folder.test.mjs', 'r165-readonly-commit-word.test.mjs',
+    'r168-guard-says-all.test.mjs',
     'remote-preflight.test.mjs', 'remote-web.test.mjs', 'replay.test.mjs', 'review-entries-same-launch.test.mjs',
     'review-notes-closure.test.mjs', 'review-notes-refutation-lines.test.mjs', 'review-notes.test.mjs',
     'review-reuse-repair.test.mjs', 'review-score-seats.test.mjs', 'review-store-lock-start-together.test.mjs',
@@ -106,6 +107,7 @@ export const PARTS = [
     'v15-fix-asked-after-ready.test.mjs', 'v15-fix-note-identity.test.mjs', 'v15-fix-notes-split-pins.test.mjs', 'v15-fix-old-failure-credit.test.mjs',
     'v15-fix-one-commit.test.mjs', 'v15-fix-owed-import.test.mjs', 'v15-fix-owner-yes.test.mjs', 'v15-fix-suite-record.test.mjs',
     'v15-fix-yes-reset.test.mjs', 'pr3-r6-evidence-path.test.mjs',
+    'r168-plan-faults-together.test.mjs', 'r168-second-pc-copy.test.mjs',
   ] },
   { name: 'gate-3', folder: GATE, files: [
     'browser-start.test.mjs', 'check-test-asserts.test.mjs', 'check-ticket-lines.test.mjs', 'guard-score.test.mjs',

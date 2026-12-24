@@ -37,7 +37,8 @@ case "$cmd" in
   *"sanad-task-folder.mjs"*" remove "*) echo "$cmd" >> "$d/remove-calls"; echo "REMOVED C:/repos/App-sanad-gone-abc123" ;;
   *"--untracked-files=no"*) : ;;
   *"status --porcelain"*) cat "$d/status" 2>/dev/null || : ;;   # a clean folder is an empty answer, and no error
-  *"fetch -q origin"*) attempt origin || exit 1 ;;
+  *"cat-file -t "*) [ -f "$d/has-base" ] && echo commit ;;
+  *"fetch -q origin"*) attempt origin || exit 1; touch "$d/has-base" ;;
   *"sanad-run.bundle"*) attempt bundle || exit 1; mv "$d/bundle" "$d/taken.$$" 2>/dev/null || exit 1 ;;
   *"checkout -q --detach"*) : ;;
   *"rev-parse HEAD"*) cat "$d/tree" ;;
@@ -219,10 +220,19 @@ test('a lock left by a sync that is gone is taken over at once', { skip: process
 });
 
 // 2026-11-14: a proof stopped on "FAILED: git fetch on pc2", and the same sync a minute later worked.
-// Each fetch on the test machine is now tried once more after a short pause; only a second failure stops.
+// Each fetch on the test machine is now tried once more after a short pause.
+// 2026-12-24 (1.6.8 item 1): the clone's origin is fetched only when the base is missing there, so these repositories have one
+// (`based`), and a second failure stops nothing: the copy brings what is missing (r168-sync-without-origin.test.mjs).
+function based({ git, repo }) {
+  git('update-ref', 'refs/remotes/origin/staging', 'HEAD');
+  fs.writeFileSync(path.join(repo, 'b.txt'), 'b\n');
+  git('add', 'b.txt'); git('commit', '-qm', 'two');
+  fs.writeFileSync(path.join(repo, '..', 'bin', 'tree'), git('rev-parse', 'HEAD^{tree}') + '\n');
+}
 test('a git fetch on the test machine that fails once is tried again after about 5 s, and the sync goes on', async () => {
-  const { root, state, run } = setup();
+  const { root, state, run, ...s } = setup();
   try {
+    based(s);
     fs.writeFileSync(path.join(root, 'bin', 'origin-fails'), '1\n');
     const r = await run(); // the script's own pause
     assert.equal(r.code, 0, r.out);
@@ -237,17 +247,19 @@ test('a git fetch on the test machine that fails once is tried again after about
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a git fetch that fails twice stops the sync with the same FAILED line and exit 1', async () => {
-  const { root, state, run } = setup();
+test('a git fetch that fails twice is no stop: the copy brings what is missing', async () => {
+  const { root, state, run, ...s } = setup();
   try {
+    based(s);
     fs.writeFileSync(path.join(root, 'bin', 'origin-fails'), '2\n');
     const r = await run({ SANAD_SYNC_RETRY_SECONDS: '0' });
-    assert.equal(r.code, 1, r.out);
-    assert.match(r.out, /^FAILED: git fetch on pc2$/m);
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /FAILED/);
     assert.equal(count(r.out, /^RETRY: git fetch on pc2$/gm), 1, r.out);
-    assert.doesNotMatch(r.out, /SYNCED/);
+    assert.match(r.out, /^BASE: pc2 does not have the base commit /m);
+    assert.match(r.out, /^SYNCED /m);
     assert.equal(fetchTimes(root, 'origin').length, 2, 'tried twice, not more');
-    assert.equal(fetchTimes(root, 'bundle').length, 0, 'the sync stops before the bundle');
+    assert.equal(fetchTimes(root, 'bundle').length, 1);
     assert.equal(fs.existsSync(path.join(state, 'remote-sync.lock')), false);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
@@ -262,7 +274,7 @@ test('the bundle fetch on the test machine that fails once is tried again, and t
     assert.equal(count(r.out, /^RETRY: fetch the bundle on pc2$/gm), 1, r.out);
     assert.doesNotMatch(r.out, /FAILED|RETRY: git fetch/);
     assert.equal(fetchTimes(root, 'bundle').length, 2, 'one failed fetch, one retry');
-    assert.equal(fetchTimes(root, 'origin').length, 1);
+    assert.equal(fetchTimes(root, 'origin').length, 0, 'nothing is missing there that its origin could bring');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

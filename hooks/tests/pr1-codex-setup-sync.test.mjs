@@ -102,7 +102,7 @@ function gitBash() {
 }
 const BASH = gitBash();
 const OTHER_HOLDER = '424242';
-// The fake test machine. At the fetch of origin it plays sync B: the lock of this sync (A) is taken over as dead, B's
+// The fake test machine. At the fetch of the bundle (1.6.8: origin is not fetched in every sync) it plays sync B: the lock of this sync (A) is taken over as dead, B's
 // id written, the file's time set far back (so a touch by A shows), and A is held 4 s, past one beat of A's loop.
 const FAKE_SSH = `#!/usr/bin/env bash
 d="$(dirname "$0")"
@@ -112,10 +112,9 @@ case "$cmd" in
   "echo ok") echo ok ;;
   *"sanad-task-folder.mjs"*" prepare "*) echo "TREE $(cat "$d/tree")" ;;
   *"sanad-task-folder.mjs"*" remove "*) : ;;
-  *"fetch -q origin"*)
+  *"sanad-run.bundle"*)
     rm -rf "$lock"; mkdir "$lock"; echo ${OTHER_HOLDER} > "$lock/pid"; touch -t 200001010000 "$lock/pid"
     sleep 4 ;;
-  *"sanad-run.bundle"*) : ;;
   *) exit 1 ;;
 esac
 `;
@@ -183,7 +182,7 @@ for f in "$@"; do
 done
 exec "$rm" "$@"
 `;
-const PLAIN_SSH = FAKE_SSH.replace(/ {2}\*"fetch -q origin"\*\)\n[\s\S]*?;;\n/, '  *"fetch -q origin"*) : ;;\n');
+const PLAIN_SSH = FAKE_SSH.replace(/ {2}\*"sanad-run\.bundle"\*\)\n[\s\S]*?;;\n/, '  *"sanad-run.bundle"*) : ;;\n');
 
 test('[recheck 109 F28] a sync whose lock is taken over right after its owner check leaves the new holder\'s lock in place', async () => {
   assert.notEqual(PLAIN_SSH, FAKE_SSH, 'the plain fake ssh has no takeover');
