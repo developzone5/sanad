@@ -22,6 +22,11 @@
 //   - what the tree does not hold joins every key: the Node version that runs the check, the package's lock
 //     file, and the version of each tool the check runs from node_modules (an upgrade there changes no tracked
 //     file, and must not read an old pass).
+// 2026-12-23 (owner, 1.6.6: "a teammate's merge must not repeat passed checks"): the tip of the base branch was in every
+// key and in both whole-run records, so one merge into the base ran every check again on the same code. The merge base
+// stands for the base now; this wins over the 2026-11-19 line on the base above. The tip stays only for the project's own
+// check (`mechanical`, a script that is handed the base's name) and for every build (readsTip): Sanad cannot see what they
+// ask git. Every check of Sanad's own compares with the merge base.
 // A check that runs right now has a marker file per key (claim / release). A second run with the same key waits
 // for the first and reads its answer; it never starts the same lint or type check twice.
 import fs from 'node:fs';
@@ -36,7 +41,7 @@ const KEEP = 200;
 
 const sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
 function git(cwd, args, env) {
-  try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: env ? { ...process.env, ...env } : process.env }).trim(); }
+  try { return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: env ? { ...process.env, ...env } : process.env }).trim(); }
   catch { return ''; }
 }
 
@@ -132,6 +137,8 @@ function argFiles(args = []) {
 // way round. Only files are dropped, by their kind, never folders: a JSON, config or other shared file stays in every key,
 // as any file a tool might read through its config (review, 2026-12-07: a web tsconfig that reads a JSON file in the
 // server folder). The build and every other check keep the whole tree. `stack`: 'js' or 'dotnet' (planChecks).
+// 2026-12-23 (1.6.6): the files are listed from the repository's top (--full-tree). Asked from a check's own folder, git
+// listed that folder alone, so a shared file outside it (a root tsconfig) was in no narrowed key.
 const NEVER_READ = {
   js: /\.(?:cs|csx|vb|fs|fsx|csproj|vbproj|fsproj|sln|slnx|props|targets|cshtml|razor|resx|ruleset)$/i,
   dotnet: /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|css|scss|sass|less|html?|svg|png|jpe?g|gif|webp|ico|woff2?)$/i,
@@ -139,17 +146,20 @@ const NEVER_READ = {
 export function stackTree(tree, cwd, stack) {
   const drop = NEVER_READ[stack];
   if (!drop || !tree) return tree;
-  const all = (git(cwd, ['ls-tree', '-r', '-z', tree]) || '').split('\0').filter(Boolean);
+  const all = (git(cwd, ['ls-tree', '-r', '-z', '--full-tree', tree]) || '').split('\0').filter(Boolean);
   if (!all.length) return tree;
   const kept = all.filter((entry) => !drop.test(entry.slice(entry.indexOf('\t') + 1)));
   return kept.length === all.length ? tree : `stack:${stack}:${sha(kept.join('\0'))}`;
 }
 
-// `ident.node`: tests only (in place of the real Node version).
+// The checks that may read the tip of the base branch: the project's own check and every build (1.6.6, above).
+const readsTip = (name) => name === 'mechanical' || /^build /.test(name);
+
+// `ident.node`: tests only (in place of the real Node version). With no merge base the tip stands for the base, as before.
 export function checkKey(check, ident) {
   if (!ident || !ident.head || !ident.tree || !ident.base || NEVER.has(check.name) || check.notRun) return '';
-  const { head, node, ...whole } = ident;
-  const code = check.stack ? { ...whole, tree: stackTree(whole.tree, check.cwd || '.', check.stack) } : whole;
+  const { head, node, tree, base, mergeBase } = ident;
+  const code = { tree: check.stack ? stackTree(tree, check.cwd || '.', check.stack) : tree, mergeBase, ...(!mergeBase || readsTip(check.name) ? { base } : {}) };
   return sha(JSON.stringify({
     name: check.name, cmd: check.cmd, args: check.args, cwd: path.resolve(check.cwd || '.').toLowerCase(), ...code,
     ...(HEAD_CHECKS.has(check.name) ? { head } : {}),
@@ -205,18 +215,26 @@ export function notesInputs(paths) { return inputsOf(notesParts(paths)); }
 // message kept the pass of the files alone). `head`: the commit the run began on; HEAD now by default.
 // And for one base (re-check 4, 2026-11-23: checks run against another base were taken for the task's): `base` is the
 // ref the checks compared with, kept as the commit it named then.
-const baseRev = (repo, base) => (base ? git(repo, ['rev-parse', '--verify', '--quiet', String(base) + '^{commit}']) : '');
+// 2026-12-23 (owner, 1.6.6): kept as the merge base of that ref and `head`, so a merge into the base voids no pass on the
+// same code. The tip joins it only when the project names its own check or a build (readsTip). No merge base: the tip.
+// `builds`: the build setting the run ran with (a whole run's record holds it; a setting changed since is judged there).
+function baseRev(repo, base, head, builds = buildSetting(repo)) {
+  const tip = base ? git(repo, ['rev-parse', '--verify', '--quiet', String(base) + '^{commit}']) : '';
+  const from = tip && head ? git(repo, ['merge-base', tip, head]) : '';
+  if (!from) return tip;
+  return builds || git(repo, ['config', '--get', 'sanad.mechanical']) ? `${from} tip ${tip}` : from;
+}
 export function rememberBeforeProof(repo, tree, ok, inputs = '', head = git(repo, ['rev-parse', 'HEAD']), base = '') {
   if (!tree) return;
   const file = beforeProofFile(repo);
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ tree, head: String(head || ''), base: baseRev(repo, base), inputs, ok: ok === true, at: new Date().toISOString() })); } catch { /* not kept: the step stays due */ }
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ tree, head: String(head || ''), base: baseRev(repo, base, head), inputs, ok: ok === true, at: new Date().toISOString() })); } catch { /* not kept: the step stays due */ }
 }
 /** True when the last whole before-proof run passed on `tree` (the work tree now, by default), HEAD and `base`, with these list files. */
 export function beforeProofPassed(repo, tree = workTree(repo), inputs = '', base = '') {
   try {
     const r = JSON.parse(fs.readFileSync(beforeProofFile(repo), 'utf8'));
     const head = git(repo, ['rev-parse', 'HEAD']);
-    return Boolean(tree) && Boolean(head) && r.ok === true && r.tree === tree && r.head === head && String(r.base || '') === baseRev(repo, base) && String(r.inputs || '') === String(inputs || '');
+    return Boolean(tree) && Boolean(head) && r.ok === true && r.tree === tree && r.head === head && String(r.base || '') === baseRev(repo, base, head) && String(r.inputs || '') === String(inputs || '');
   } catch { return false; }
 }
 // 2026-11-28 (owner, batch b task 1): a whole `pre-review` run (no --before-proof, no --part, with --notes) that passed,
@@ -243,7 +261,7 @@ export function fullRunNotesFit(record, notes) {
 export function rememberFullRun(repo, { tree, head, base, inputs, notes = '' }) {
   if (!tree || !head) return null;
   // 2026-12-07 (speed part 3, Codex review): the build setting the run ran with, so the gate can tell a run before it.
-  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base), inputs: String(inputs || ''), ok: true, builds: buildSetting(repo), notes: notesKey(notes) ? path.resolve(notes).replace(/\\/g, '/') : '' };
+  const record = { kind: 'pre-review', tree, head: String(head), base: baseRev(repo, base, head), inputs: String(inputs || ''), ok: true, builds: buildSetting(repo), notes: notesKey(notes) ? path.resolve(notes).replace(/\\/g, '/') : '' };
   const file = fullRunFile(repo);
   try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ ...record, at: new Date().toISOString() })); return record; } catch { return null; }
 }
@@ -276,7 +294,7 @@ export function readFullRun(repo) {
 /** Whether the saved whole run is for this tree, HEAD, base, these list files and this notes folder (`notes`, a full path). */
 export function fullRunFits(repo, record, { tree, inputs, base, notes }) {
   const head = git(repo, ['rev-parse', 'HEAD']);
-  return Boolean(record && tree && head) && record.ok === true && record.tree === tree && record.head === head && String(record.base || '') === baseRev(repo, base) && String(record.inputs || '') === String(inputs || '')
+  return Boolean(record && tree && head) && record.ok === true && record.tree === tree && record.head === head && String(record.base || '') === baseRev(repo, base, head, record.builds) && String(record.inputs || '') === String(inputs || '')
     && fullRunNotesFit(record, notes);
 }
 function readAll() {

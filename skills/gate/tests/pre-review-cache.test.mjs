@@ -166,7 +166,11 @@ test('the key: the Node version is in every key; the commit is only in the key o
   assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, node: 'v22.11.0' }), 'another Node version');
   assert.equal(checkKey(lint, ident), checkKey(lint, { ...ident, head: 'h2' }), 'another commit with the same tree: the same key');
   assert.notEqual(checkKey(commits, ident), checkKey(commits, { ...ident, head: 'h2' }), 'the commits check holds the commit');
-  for (const part of ['tree', 'base', 'mergeBase']) assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, [part]: 'other' }), part + ' stays in every key');
+  for (const part of ['tree', 'mergeBase']) assert.notEqual(checkKey(lint, ident), checkKey(lint, { ...ident, [part]: 'other' }), part + ' stays in every key');
+  // 2026-12-23 (owner, 1.6.6): the tip of the base is only in the key of the project's own check and of every build.
+  assert.equal(checkKey(lint, ident), checkKey(lint, { ...ident, base: 'b2' }), 'the base moved: the same key');
+  for (const name of ['mechanical', 'build web', 'build . (on pc2)']) assert.notEqual(checkKey({ ...lint, name }, ident), checkKey({ ...lint, name }, { ...ident, base: 'b2' }), name + ' holds the tip');
+  assert.notEqual(checkKey(lint, { ...ident, mergeBase: '' }), checkKey(lint, { ...ident, mergeBase: '', base: 'b2' }), 'no merge base: the tip stands for it');
   // Must not change: the checks that read state outside these inputs are never kept, and a failed check is not kept.
   assert.deepEqual([...NEVER].sort(), ['one job', 'places', 'siblings', 'test asserts']);
   for (const name of NEVER) assert.equal(checkKey({ ...lint, name }, ident), '');
@@ -225,5 +229,54 @@ test('task 3: a fix in the server keeps the page lint pass, and a fix in the pag
   put('Api/compiler-options.json', '{ "strict": true }\n'); git('add', '-A'); git('commit', '-qm', 'shared json in the server folder');
   const json = ident();
   assert.notEqual(checkKey(lint, json), checkKey(lint, shared), 'a JSON file in the server folder stays in the page key');
+  // 2026-12-23 (1.6.6): asked from the check's own folder, git listed that folder alone, so the root file was in no key.
+  put('web/tool.cs', 'class T {}\n'); git('add', '-A'); git('commit', '-qm', 'a file the page check never reads');
+  const types = { name: 'types web', cmd: 'npx', args: ['tsc'], cwd: path.join(repo, 'web'), stack: 'js' }, inFolder = ident();
+  put('Api/Api.Web/A.cs', 'class A { long c; }\n'); git('commit', '-qam', 'server fix 2');
+  const other = ident();
+  assert.equal(checkKey(types, other), checkKey(types, inFolder), 'from its own folder too, a server fix keeps the page pass');
+  put('README.md', 'z\n'); git('commit', '-qam', 'shared file 2');
+  assert.notEqual(checkKey(types, ident()), checkKey(types, other), 'from its own folder too, a root file stays in the key');
   fs.rmSync(repo, { recursive: true, force: true });
+});
+
+// 2026-12-23 (owner, 1.6.6): "A teammate's merge must not repeat passed checks." The tip of the base branch was in every
+// key and in both whole-run records.
+test('after a merge into the base only the build and the project check run again; every other kept check answers from its pass', async () => {
+  const f = fixture();
+  f.write('web/package.json', '{"name":"web","scripts":{"build":"echo built"}}\n');
+  f.git('add', '-A'); f.git('commit', '-q', '--amend', '--no-edit');
+  f.git('config', 'sanad.build', 'web|npm run build');
+  const teammate = () => f.git('update-ref', 'refs/heads/base', f.git('commit-tree', '-p', 'base', '-m', 'feat: a teammate', 'base^{tree}'));
+  // The checks that ran, by name; the others show "(same code: passed at …)".
+  const ran = (r) => [...r.stdout.matchAll(/^ {2}[✓✗] (.+?) \(\d+\.\d s\)$/gm)].map((m) => m[1]).sort();
+  const first = f.run();
+  assert.equal(first.status, 1, 'no places list is given here, so the run itself fails');
+  assert.deepEqual(ran(first), ['build web', 'commits', 'lint web (1 file)', 'mechanical', 'one job', 'size', 'test asserts', 'types web'], first.stdout);
+  teammate();
+  const after = f.run();
+  // One job and test asserts read state outside the code, so no pass of theirs is ever kept (NEVER), on main too.
+  assert.deepEqual(ran(after), ['build web', 'mechanical', 'one job', 'test asserts'], after.stdout);
+  for (const name of ['lint web (1 file)', 'types web', 'commits', 'size']) assert.ok(after.stdout.includes(`✓ ${name} (same code: passed at`), after.stdout);
+
+  // The two whole-run records: the tip counts only while the project names a build or its own check.
+  const old = process.env.SANAD_STATE_DIR;
+  process.env.SANAD_STATE_DIR = path.join(f.dir, 'records');
+  try {
+    const c = await import('../scripts/pre-review-cache.mjs');
+    const tree = c.workTree(f.repo), head = f.git('rev-parse', 'HEAD'), notes = path.join(f.dir, 'notes');
+    const save = () => { c.rememberFullRun(f.repo, { tree, head, base: 'base', inputs: 'in', notes }); c.rememberBeforeProof(f.repo, tree, true, 'in', head, f.git('rev-parse', 'base')); };
+    const count = () => [c.fullRunFits(f.repo, c.readFullRun(f.repo), { tree, inputs: 'in', base: 'base', notes }), c.beforeProofPassed(f.repo, tree, 'in', 'base')];
+    const afterMerge = () => { save(); assert.deepEqual(count(), [true, true]); teammate(); return count(); };
+    assert.deepEqual(afterMerge(), [false, false], 'a build and a project check');
+    f.git('config', '--unset', 'sanad.mechanical');
+    assert.deepEqual(afterMerge(), [false, false], 'a build alone');
+    f.git('config', '--unset', 'sanad.build');
+    assert.deepEqual(afterMerge(), [true, true], 'neither');
+    f.git('config', 'sanad.mechanical', 'check.cjs');
+    assert.deepEqual(afterMerge(), [false, false], 'a project check alone');
+    f.git('config', '--unset', 'sanad.mechanical');
+    save(); f.git('update-ref', 'refs/heads/base', head);
+    assert.deepEqual(count(), [false, false], 'another merge base: the base took this branch in');
+  } finally { if (old === undefined) delete process.env.SANAD_STATE_DIR; else process.env.SANAD_STATE_DIR = old; }
 });
