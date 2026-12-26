@@ -9,7 +9,7 @@ jobs:
   tests:
     name: tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30 # the wait for a free Mac counts too
     strategy:
       fail-fast: false
       matrix:
