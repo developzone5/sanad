@@ -1,0 +1,298 @@
+// The second PC, with a stand-in for ssh: what goes there, what stays here and why, and that nothing is left behind.
+import { describe, it as test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { commit, LATE_TEST, lateAfter, newRepo, PROJECT, root, run, says, sh, temp, write } from './help.mjs';
+import { appFile, openedFile, openPoints, readJson, stateDir, topOf, treeOf, writeJson } from '../scripts/lib.mjs';
+import { needsOf } from '../scripts/remote.mjs';
+import { claim, fullHere, fullThere, LIMITS } from '../scripts/room.mjs';
+
+const FILES = { ...PROJECT, '.gitignore': '.env\nbin/\n', 'tests/late.test.js': PROJECT['tests/late.test.js'] + "test('no deadline', () => assert.equal(late(null), false));\n" };
+let count = 0;
+/** A project here, the empty home folder of "the second PC", and the environment that leads there. `work` is Sanad's folder in it. */
+function twoPcs(more = {}) {
+  const dir = newRepo({ files: { ...FILES, ...more } }), home = path.join(temp, 'second' + ++count);
+  fs.mkdirSync(home);
+  sh(dir, 'config', 'sanad.remoteHost', 'second');
+  lateAfter(dir, 9);
+  const env = { SANAD_SSH: JSON.stringify([process.execPath, path.join(root, 'tests', 'ssh.mjs')]), FAKE_HOME: home }, work = path.join(home, 'sanad-2', path.basename(stateDir(dir))).replaceAll('\\', '/');
+  return { dir, home, work, env, tool: (name, args = [], extra = {}) => run(`scripts/${name}.mjs`, args, { cwd: dir, env: { ...env, ...extra } }) };
+}
+/** A docker that only writes down what it is told. Gives those lines. */
+function fakeDocker(home, env) {
+  write(home, 'bin/docker.cmd', `@echo %*>>"${home}\\docker.log"\r\n@if %1==wait ping -n 600 127.0.0.1 >nul\r\n`); write(home, 'bin/docker', `#!/bin/sh\necho "$@" >> '${home}/docker.log'\n[ "$1" != wait ] || sleep 600\n`); fs.chmodSync(home + '/bin/docker', 0o755);
+  env.PATH = path.join(home, 'bin') + path.delimiter + process.env.PATH; env.SANAD_DOCKER = '["node","-e","0"]'; // it runs
+  return () => fs.readFileSync(home + '/docker.log', 'utf8').trim().split(/\s*\n/);
+}
+const answers = (port) => new Promise((done) => { const s = net.connect(port, '127.0.0.1'); s.on('connect', () => { s.destroy(); done(true); }).on('error', () => done(false)); });
+const until = async (what, seconds = 300) => { for (let i = 0; i < seconds * 5; i++) { if (await what()) return true; await new Promise((go) => setTimeout(go, 200)); } return false; };
+
+describe('the second PC', { concurrency: 6, timeout: 900_000 /* only ends a hang */ }, () => {
+test('check runs there on exactly the committed code, and its result counts here', async () => {
+  const { dir, work, tool } = twoPcs(); write(dir, '.env', 'KEY=1\n');
+  assert.doesNotMatch(await says(tool('check'), /^check: passed[^]*2 test\(s\) ran[^]*\(on the second PC, \d+ s in all; it has room, 20\.0 GB of memory is free\)/, 0), /sanad \{|Welcome/);
+  assert.ok(!openPoints(dir).some((p) => p.id === 'check'));
+  assert.equal(sh(work + '/code', 'rev-parse', 'HEAD'), sh(dir, 'rev-parse', 'HEAD'));
+  assert.ok(!fs.existsSync(work + '/code/.env')); assert.ok(!fs.existsSync(path.join(stateDir(dir), 'run-' + path.basename(dir))), 'nothing ran here');
+  assert.deepEqual(fs.readdirSync(work).sort(), ['code', 'code.txt', 'commits.git', 'runs', 'sanad.txt', 'state', 'tools'], 'only commits went there, and no copy of what was sent stays');
+  assert.match(sh(work + '/commits.git', 'for-each-ref'), /^\w+ commit\trefs\/heads\/code$/);
+  write(work + '/code', 'bin/warm.txt', 'x'); write(work + '/code', 'left.js', 'x');
+  lateAfter(dir, 20);
+  await says(tool('check'), /1 changed file\(s\) since the last passed check[^]*the 11th is late/, 1);
+  assert.match(openPoints(dir)[0].what, /the check did not pass/);
+  assert.ok(fs.existsSync(work + '/code/bin/warm.txt') && !fs.existsSync(work + '/code/left.js'), 'the build stays warm, other leftovers go');
+  assert.equal(fs.readdirSync(work + '/tools').length, 1, 'the tools go there once');
+  assert.deepEqual(fs.readdirSync(work + '/runs').filter((f) => f.endsWith('.json')), []);
+});
+test('prove runs there, beside a check, and no quote of the rule is lost on the way', async () => {
+  const { tool } = twoPcs();
+  const proven = tool('prove', ['late.js:3', '--with', '  return "%PATH%" === \'a "b" ^& c\';', 'late.js:2', '--with', '/* no guard */ if (d === null) return true;']);
+  await Promise.all([says(tool('check'), /on the second PC/, 0), says(proven, /late\.js:3-3 is proven[^]*the 11th is late[^]*late\.js:2-2 is proven[^]*no deadline[^]*on the second PC/, 0)]);});
+test('packages are installed there once per lock file, and what they rewrite in the project is put back', async () => {
+  const { dir, work, tool } = twoPcs({
+    'package.json': '{"name":"app","version":"1.0.0","type":"module","scripts":{"test":"node --test","postinstall":"node own.cjs"}}', 'text.txt': 'mine\n', '.gitignore': 'node_modules/\ntimes.log\n',
+    'package-lock.json': '{"name":"app","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"app","version":"1.0.0"}}}',
+    'own.cjs': "const fs = require('fs');\nfs.writeFileSync('text.txt', 'theirs');\nfs.appendFileSync('times.log', 'x');\n",
+  });
+  await says(tool('check'), /check: passed[^]*on the second PC/);
+  assert.equal(sh(work + '/code', 'status', '--porcelain'), '');
+  write(work + '/code', 'text.txt', 'changed by a test');
+  await says(tool('prove', ['late.js:3', '--with', 'return false;']), /on the second PC/, 0);
+  assert.equal(fs.readFileSync(work + '/code/times.log', 'utf8'), 'x'); assert.equal(fs.readFileSync(path.join(dir, 'text.txt'), 'utf8').trim(), 'mine');
+});
+test('no second PC: no word about it. No answer: it runs here and says so. A saved address is tried too', async () => {
+  const { dir, env, tool, home } = twoPcs();
+  const asleep = (wanted) => says(tool('check', [], { FAKE_SLEEPS: 'second' }), wanted, 0);
+  // The stand-in never answers and never ends, so a check that ends did not wait for it.
+  await asleep(/^check: runs on this PC, because the second PC does not answer\.\ncheck: passed/);
+  sh(dir, 'config', 'sanad.remoteAddress', '192.0.2.7');
+  await asleep(/on the second PC/);
+  const log = () => fs.readFileSync(home + '/ssh.log', 'utf8'); assert.ok(log().includes('"HostName=192.0.2.7"'));
+  fs.unlinkSync(home + '/ssh.log'); await says(tool('remote', ['run', 'node -v']), /on the second PC/, 0); assert.ok(!log().includes('HostName'), 'the name is tried first');
+  for (const f of fs.readdirSync(stateDir(dir), { recursive: true }).map((x) => path.join(stateDir(dir), x)).filter((x) => fs.statSync(x).isFile())) assert.ok(!fs.readFileSync(f, 'utf8').includes('192.0.2.7'), 'the address is in no file: ' + f);
+  sh(dir, 'config', '--unset', 'sanad.remoteHost');
+  assert.doesNotMatch((await run('scripts/check.mjs', [], { cwd: dir, env })).out, /PC/);
+});
+test('something is missing there: it runs here as a whole and says why', async () => {
+  const { dir, tool } = twoPcs({ 'tests/db.test.js': LATE_TEST + "test('db', () => assert.match(process.env.TRY_TEST_DB, /try/));\n" });
+  const db = { TRY_TEST_DB: 'Server=127.0.0.1;Database=try', FAKE_UNSET: 'TRY_TEST_DB' };
+  await says(tool('check', [], db), /^check: runs on this PC, because the setting TRY_TEST_DB is only set here\.\ncheck: passed/);
+  await says(tool('remote', ['run', 'node -p "7 * 6"'], db), /^run: on the second PC[^]*\n42\s*$/); // a command needs no setting of the tests
+  write(dir, 'late.js', 'export const late = 1;\n');
+  await says(tool('check'), /^check: runs on this PC, because not everything is committed/); sh(dir, 'checkout', '--', 'late.js');
+  const other = twoPcs(); write(other.work, 'mine.txt', 'x');
+  await says(other.tool('check'), /^check: runs on this PC, because .* there is not the folder of this project\.\ncheck: passed/);
+  assert.deepEqual(fs.readdirSync(other.work), ['mine.txt'], 'a folder that Sanad did not make stays as it is');
+});
+test('Python packages are installed there once per lock file, and a tool that is missing there means: here', async () => {
+  const { dir, home, env, work, tool } = twoPcs({ 'api/uv.lock': 'one\n', 'api/app.py': 'x = 1\n', 'api/tests/test_app.py': 'import app\ndef test_app(): pass\n', 'tool.mjs': "console.log('--- PASS: ' + process.argv[2]);\n" });
+  write(home, 'bin/uv.cmd', `@echo %*>>"${home}\\uv.log"\r\n`);
+  write(home, 'bin/uv', `#!/bin/sh\necho "$@" >> '${home}/uv.log'\n`);
+  fs.chmodSync(home + '/bin/uv', 0o755);
+  env.PATH = path.join(home, 'bin') + path.delimiter + process.env.PATH;
+  await says(tool('check', ['--commands', 'api', '--tests', 'node ../tool.mjs {files}']), /1 test\(s\) ran[^]*on the second PC[^]*Kept for api\//, 0);
+  commit(dir, 'api/app.py', 'x = 2\n');
+  await says(tool('check'), /check: passed[^]*own commands for api\/[^]*on the second PC/, 0);
+  assert.deepEqual(fs.readFileSync(home + '/uv.log', 'utf8').trim().split(/\s*\n/), ['sync --frozen --all-extras']);
+  assert.equal(sh(work + '/code', 'status', '--porcelain'), '');
+  const only = path.join(home, 'only-here');
+  write(only, 'here.cmd', '@echo --- PASS: here\r\n');
+  write(only, 'here', '#!/bin/sh\necho "--- PASS: here"\n');
+  fs.chmodSync(only + '/here', 0o755);
+  // The stand-in shares this machine, so the tool looks into its folder: on the second PC the home folder is another one.
+  write(dir, 'where.mjs', "import os from 'node:os';\nif (os.homedir() === process.env.FAKE_HOME) { console.log('sh: some-tool: command not found'); process.exit(127); }\nconsole.log('--- PASS: here');\n");
+  sh(dir, 'add', 'where.mjs');
+  sh(dir, 'commit', '-qm', 'where');
+  await says(tool('check', ['--commands', 'api', '--tests', 'node ../where.mjs {files}']), /^check: runs on this PC, because it cannot start there: sh: some-tool: command not found\.\ncheck: tried[^]*Kept/, 0);
+});
+test('the choice of the PC, with invented numbers: memory decides, the processor counts beside another task', () => {
+  const { fullThere: least, freeHere, busyThere, busyHere } = LIMITS;
+  assert.equal(fullThere({ free: least, load: busyThere }), '');
+  assert.match(fullThere({ free: least - 0.1, load: 0 }), /only \d\.\d GB of memory is free there/);
+  assert.match(fullThere({ free: 20, load: busyThere + 0.01 }), /another task keeps its processor busy/);
+  assert.equal(fullHere({ free: freeHere, load: busyHere }), '');
+  assert.match(fullHere({ free: freeHere - 0.1, load: 0 }), /GB of memory is free here/);
+  assert.match(fullHere({ free: 20, load: busyHere + 0.01 }), /its processor is busy/);
+  const file = path.join(temp, 'one-at-a-time.json');
+  write(temp, 'one-at-a-time.json', JSON.stringify({ pid: process.pid }));
+  assert.equal(claim(file), false, 'one job at a time');
+  write(temp, 'one-at-a-time.json', JSON.stringify({ pid: 999_999 }));
+  assert.equal(claim(file), true, 'that one is over');
+});
+test('a nearly full second PC: this one takes the next check when it has clear room, else it runs there with less', async () => {
+  const { dir, work, tool } = twoPcs();
+  const room = (there, here) => ({ SANAD_ROOM: JSON.stringify({ there: { free: there, load: 0 }, here: { free: here, load: 0.1 } }) });
+  await says(tool('check', [], room(1, 20)), /^check: runs on this PC, because the second PC is nearly full: only 1\.0 GB of memory is free there\. It takes half of the processor\.\ncheck: passed/, 0);
+  assert.ok(!fs.existsSync(work + '/code'), 'nothing of the job went there');
+  lateAfter(dir, 8);
+  await says(tool('check', [], room(1, 2)), /check: passed[^]*\(on the second PC, \d+ s in all; with less in parallel: only 1\.0 GB of memory is free there, and this PC does not help: only 2\.0 GB of memory is free here\)/, 0);
+  const other = path.join(path.dirname(stateDir(dir)), 'here.json');
+  fs.writeFileSync(other, JSON.stringify({ pid: process.pid }));
+  await says(tool('check', ['--only', 'tests/late.test.js'], room(1, 20)), /on the second PC[^]*one such job already runs here/, 0);
+  fs.unlinkSync(other);
+  await says(tool('remote', ['run', 'node -p "7 * 6"'], room(1, 20)), /^run: on the second PC[^]*42/, 0);
+});
+test('two tasks at once: the next one gets a work folder of its own, three at most, and comes back to it', async () => {
+  const { work, tool } = twoPcs(), busy = (name) => write(work, name + '.txt', 'C:/another/task') || write(work, `runs/${name}.json`, JSON.stringify({ pid: process.pid, owner: 'C:/another/task', kind: 'run', code: work + '/' + name }));
+  await tool('remote', ['run', 'node -v']); busy('code');
+  await says(tool('check'), /^check: passed[^]*on the second PC/); assert.ok(fs.existsSync(work + '/code-2/late.js'));
+  fs.unlinkSync(work + '/runs/code.json');
+  await says(tool('remote', ['run', 'node -p "process.cwd()"']), /[\\/]code-2\s*$/); // its builds are warm there
+  for (const name of ['code', 'code-2', 'code-3']) busy(name);
+  await says(tool('check'), /^check: runs on this PC, because three other tasks use the second PC\.\ncheck: passed/); assert.ok(!fs.existsSync(work + '/code-3'));
+});
+test('a check does not wait for a prove of an older commit of its task: it takes a free work folder, with the test settings of the running app', async (t) => {
+  const { dir, work, tool } = twoPcs({ 'tests/db.test.js': LATE_TEST + "test('db', () => assert.equal(process.env.TRY_TEST_DB, 'try'));\n" }), code = work + '/code';
+  await tool('remote', ['run', 'node -v']);
+  const job = (kind) => writeJson(`${work}/runs/${kind}.json`, { pid: process.pid, owner: topOf(dir), commit: 'older', kind, code }); job('prove'); job('run');
+  t.after(() => ['prove', 'run'].forEach((kind) => fs.rmSync(`${work}/runs/${kind}.json`, { force: true }))); // so nothing waits on after a fault
+  writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit: 'older', tests: { TRY_TEST_DB: 'try' }, said: [] });
+  await says(tool('check'), /^check: passed[^]*3 test\(s\) ran[^]*on the second PC/, 0); assert.ok(fs.existsSync(work + '/code-2/late.js'));
+});
+test('two jobs make their first copy at the same moment: the second one waits for that copy, and both run there', async () => {
+  const { dir, work, tool } = twoPcs(), code = work + '/code', other = `${work}/runs/${process.pid}.json`, commit = sh(dir, 'rev-parse', 'HEAD');
+  await tool('remote', ['run', 'node -v']); fs.rmSync(code, { recursive: true, maxRetries: 9 });
+  // This test is the other job: its record is being written, and its copy is half made.
+  write(code, 'half.txt', ''); fs.writeFileSync(other, '');
+  let over = false; const check = tool('check').finally(() => (over = true)), still = async () => { for (let i = 0; i < 15 && !over; i++) await new Promise((go) => setTimeout(go, 200)); return !over; };
+  assert.ok(await still(), 'nobody knows yet where the other one works');
+  writeJson(other, { pid: process.pid, owner: topOf(dir), commit, kind: 'prove', code, first: true });
+  assert.ok(await still(), 'the copy is not ready');
+  fs.rmSync(code, { recursive: true, maxRetries: 9 }); fs.unlinkSync(other);
+  await says(check, /^check: passed[^]*on the second PC/, 0); assert.ok(fs.existsSync(code + '/late.js') && !fs.existsSync(work + '/code-2'));
+});
+test('check --only runs just these tests on the last commit, there or here, and does not count for a push', async () => {
+  const { dir, tool } = twoPcs(), bug = LATE_TEST + "test('9.5 is not late', () => assert.equal(late(9.5), false));\n";
+  const only = (file, ...more) => says(tool('check', ['--only', file], more[2]), ...more);
+  write(dir, 'tests/bug.test.js', bug); await only('tests/bug.test.js', /commit first/);
+  commit(dir, 'tests/bug.test.js', bug);
+  const out = await only('tests/bug.test.js', /^check: FAILED[^]* 1 test\(s\) ran[^]*9\.5 is not late[^]*does not count for a push[^]*on the second PC/, 1); assert.doesNotMatch(out, /the 11th/);
+  await only('tests/late.test.js', /this PC[^]*check: passed[^]* 2 test\(s\) ran/, 0, { FAKE_SLEEPS: 'second' });
+  await only('late.js', /no test ran/, 1);
+  assert.equal(openPoints(dir)[0].what, 'no check of exactly this code');
+});
+const SERVE = "import http from 'node:http';\nimport fs from 'node:fs';\nhttp.createServer((q, s) => s.end([process.pid, process.env.BASE, fs.readFileSync('late.js')].join(' '))).listen(process.env.PORT, '127.0.0.1');\n";
+const START = `// ports: page server
+export default async ({ port, service, program, tests, say }) => {
+  const env = { PORT: port.server }, needs = service('db', '-p 127.0.0.1:1:1 some/db:1').then(() => (env.BASE = '/api/v1'));
+  tests({ TRY_TEST_DB: 'a "quoted" value' });
+  const url = (n) => 'http://127.0.0.1:' + n;
+  await program('server', { files: /^api\\//, needs, run: 'node api/serve.mjs', env, url: url(port.server) });
+  await program('page', { run: 'node web.mjs', env: { PORT: port.page }, url: url(port.page) });
+  await service('box', '-p 127.0.0.1:2:2', { build: '--target run box', files: /^box\\//, copy: { '/try/boot.py': 'pass' }, run: 'python /try/boot.py', env: { KEY: 'hidden' } });
+  say(url(port.page) + ' ' + url(port.server));
+};`;
+/**
+ * A stand-in for playwright-core: no Chrome. Its page asks for one address, as text, and goes only where the arguments of the real
+ * browser let it go.
+ */
+const BROWSER = `let open;
+const newPage = async ({ baseURL, httpCredentials: login }) => { const hear = {}, tell = (name, it) => hear[name]?.(it); let seen; return { setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, screenshot: async () => {}, on: (name, f) => (hear[name] = f),
+  evaluate: async (f) => { globalThis.document = seen; return f(); },
+  goto: async (at) => { const url = new URL(at, baseURL); tell('request', { url: () => url.href }); if (!open(url.hostname)) throw new Error('no such host'); if (url.hostname !== 'localhost') return; // it would go out, and no test does
+    const r = await fetch(url.href.replace('localhost', '127.0.0.1'), { headers: login ? { authorization: 'Basic ' + btoa(login.username + ':' + login.password) } : {} });
+    seen = { contentType: r.headers.get('content-type'), body: { innerText: (await r.text()).replace(/<[^>]*>/g, ' ') } };
+    tell('console', { type: () => 'error', text: () => 'heard', location: () => ({ url: url + '?key=1' }) }); if (url.pathname === '/lost') throw new Error('no such page'); return { status: () => r.status }; } }; };
+export const chromium = { launch: async ({ channel, args }) => { if (process.env.NO_BROWSER || channel === 'chrome') throw new Error('not here');
+  const [all, ...but] = args.find((a) => a.startsWith('--host-resolver-rules=')).split('=')[1].split(', '); open = (host) => all !== 'MAP * ^NOTFOUND' || but.includes('EXCLUDE ' + host);
+  return { newPage, close: async () => {} }; } };`;
+let inPlace = false;
+const putBrowser = (dir) => { if (!inPlace) write(path.dirname(stateDir(dir)), 'browser/node_modules/playwright-core/index.mjs', BROWSER); inPlace = true; };
+test('a link is printed only for a page that really opened, a docs page too, and the browser reaches only this PC', async (t) => {
+  const PAGES = { '/in': 'Sign in', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
+  const site = http.createServer((q, s) => { s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'gone'); });
+  await new Promise((go) => site.listen(0, '127.0.0.1', go)); t.after(() => site.close());
+  const { port } = site.address(), login = { username: 'admin', password: 'try' };
+  /** `app wait` beside an app that runs and names these ports and this docs page. */
+  const wait = async (ports, docs, wanted, signIn) => {
+    const dir = newRepo(); putBrowser(dir); write(stateDir(dir), 'start.mjs', '// it runs already\n'); if (signIn) write(stateDir(dir), 'signin.mjs', signIn);
+    writeJson(appFile(dir), { pid: process.pid, commit: sh(dir, 'rev-parse', 'HEAD'), said: ['ports: ' + JSON.stringify(ports), ...(docs ? ['docs: ' + JSON.stringify(docs)] : [])] });
+    const out = await says(run('scripts/remote.mjs', ['app', 'wait'], { cwd: dir }), wanted, 0), kept = readJson(openedFile(dir)); assert.equal(/^Open: /m.test(out), !!kept, out);
+    return kept && { ...kept, tree: kept.tree === treeOf(dir) };
+  };
+  const link = (at) => `http://localhost:${port}${at}`, opens = (at) => new RegExp(`^Open: ${link(at)}$`, 'm');
+  const out = "'https://team.example.com/api'", roles = `const go = async (page) => { await page.goto('/in'); await page.goto(${out}).then(() => { throw new Error('it went out'); }, () => {}); };\nexport default { student: go, teacher: go };`;
+  assert.deepEqual(await Promise.all([
+    wait({ page: port }, null, /^browser: blocked, because it is not on this PC: team\.example\.com$[^]*as student, teacher works[^]*^Open: \S+\/in$/m, roles),
+    wait({ server: port }, { at: port + '/docs', ...login }, opens('/docs')),
+    wait({ server: port }, { at: port + '/docs' }, /No link: port \d+\/docs: it answers 401\./),
+    wait({ server: port }, { at: port + '/empty' }, /No link: port \d+\/empty: it shows nothing that a person can read\./),
+    wait({ server: port }, null, /No link: the start file names no page and no docs page/),
+  ]), [{ tree: true, links: [link('/in')], accounts: ['student', 'teacher'] }, { tree: true, links: [link('/docs')], accounts: ['admin'] }, null, null, null]);
+});
+for (const where of ['there', 'here']) test(`one start file starts the app ${where}; a new commit starts only the server again, only when its files changed`, async (t) => {
+  const { dir, work, env, tool, home } = twoPcs({ 'box/main.py': '1\n', 'api/serve.mjs': SERVE, 'web.mjs': SERVE, 'tests/db.test.js': LATE_TEST + "test('db', () => assert.equal(process.env.TRY_TEST_DB, 'a \"quoted\" value'));\n" });
+  if (where === 'here') sh(dir, 'config', '--unset', 'sanad.remoteHost');
+  const start = path.join(stateDir(dir), 'start.mjs'), docker = fakeDocker(home, env);
+  let r = await tool('remote', ['app']); assert.equal(r.code, 2); assert.ok(r.out.includes(start), r.out);
+  write(path.dirname(start), 'start.mjs', "export default async ({ service, program }) => {\n  await service('db', 'some/db:1');\n  await program('server', { needs: Promise.reject(new Error('no tables')), build: 'node -e 0', run: 'node -e 0' });\n};");
+  await says(tool('remote', ['app']), /^app: no tables$/m, 1); assert.match(docker().at(-1), /^rm -f -v \S+-db$/, 'nothing is left behind');
+  write(path.dirname(start), 'start.mjs', START);
+  const app = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); t.after(() => app.kill('SIGKILL'));
+  const signIn = (at) => write(path.dirname(start), 'signin.mjs', `export default { member: (page) => page.goto('${at}') };`), waits = (...wanted) => says(tool('remote', ['app', 'wait'], wanted[2]), ...wanted);
+  putBrowser(dir);
+  if (where === 'there') {
+    await waits(/app: it runs[^]*write .*signin\.mjs, then run this again/, 2);
+    signIn('/lost'); await waits(/browser: no such page\nThe page then: .*stopped-\w+\.png\nheard port \d+\/lost\s*$/, 1);
+    await waits(/no Chrome or Edge starts here\. Go on with requests only/, 0, { NO_BROWSER: '1' });
+  }
+  signIn('/');
+  let urls;
+  const now = async () => { r = await tool('remote', ['app', 'wait']); assert.equal(r.code, 0, r.out); assert.match(r.out, /The sign-in as member works\. For an example on a page: import .*browser\.mjs'\nOpen: http:\/\/localhost:\d+\/\s*$/); const at = JSON.parse(/^ports: (.*)/m.exec(r.out)[1]); urls = [at.page, at.server].map((n) => 'http://127.0.0.1:' + n); return Promise.all(urls.map(async (u) => (await fetch(u)).text())); };
+  const pid = (text) => text.split(' ')[0], [page, server] = await now(); assert.match(server, /^\d+ \/api\/v1 /);
+  lateAfter(dir, 8);
+  let next = await now(); assert.match(next[0], /d > 8/); assert.deepEqual(next.map(pid), [page, server].map(pid), 'nothing was started again');
+  commit(dir, 'api/more.js', '1;\n');
+  next = await now(); assert.equal(pid(next[0]), pid(page)); assert.notEqual(pid(next[1]), pid(server));
+  await says(tool('check'), /3 test\(s\) ran/, 0);
+  const box = () => docker().filter((l) => /box/.test(l) && !/^wait/.test(l)).map((l) => l.replace(/[\w.-]+-box/g, 'BOX')),
+    once = ['rm -f -v BOX', 'image rm BOX', 'build -q -t BOX --target run -', 'create --name BOX -e KEY -p 127.0.0.1:2:2 BOX python /try/boot.py', 'cp - BOX:/', 'start BOX'];
+  assert.deepEqual(box(), once, 'built from the commit, with its files, and no value in a command');
+  commit(dir, 'box/main.py', '2\n'); await now();
+  assert.deepEqual(box(), [...once, ...once], 'a commit that changes its files starts it again');
+  assert.equal(docker().filter((l) => /^create --name \S+-db -p /.test(l)).length, 1, 'the other services stay up');
+  app.kill('SIGKILL');
+  for (const u of urls) assert.ok(await until(async () => !(await answers(Number(u.split(':')[2])))), 'it ends with its command');
+  assert.ok(await until(() => /^rm -f -v \S+-db \S+-box\nimage rm \S+-box$/.test(docker().slice(-2).join('\n'))), 'all it made goes');
+  if (where === 'there') assert.match(fs.readFileSync(home + '/ssh.log', 'utf8'), /"127\.0\.0\.1:(\d+):127\.0\.0\.1:\1"/, 'only this PC can open it');
+  if (where === 'there') assert.ok(await until(() => !fs.readdirSync(work + '/runs').some((f) => f.endsWith('.json'))));
+});
+test('what the app needs comes from its start file, never from the files that changed, and what runs in a container needs only Docker', () => {
+  const needs = (command, start) => { const it = needsOf(command, start); return { net: it.net, docker: it.docker, python: it.python('api'), node: it.node('web') }; },
+    none = { net: false, docker: false, python: false, node: false };
+  assert.deepEqual(needs('docker compose run api python -m app'), { ...none, docker: true });
+  assert.deepEqual(needs('cd api && uv run pytest'), { ...none, python: true });
+  assert.deepEqual(needs('x', "service('api', '-p 1:1', { build: 'api', run: 'python main.py' }); program('page', { cwd: 'web', run: 'npx vite' })"), { ...none, docker: true, node: true });
+  assert.deepEqual(needs('x', "program('api', { cwd: 'api', run: 'dotnet run' })"), { ...none, net: true });
+});
+test('the wait for the app follows a commit that comes meanwhile', async () => {
+  const dir = newRepo(), app = { pid: process.pid, said: ['http://127.0.0.1:1'] }; writeJson(appFile(dir), { ...app, commit: 'old' });
+  const waits = run('scripts/app.mjs', ['wait'], { cwd: dir }); await new Promise((go) => setTimeout(go, 1500));
+  lateAfter(dir, 9); writeJson(appFile(dir), { ...app, commit: sh(dir, 'rev-parse', 'HEAD') });
+  await says(waits, /^app: it runs on \w{8}\nhttp:/, 0);
+});
+test('Docker is needed here and is off: one line, and nothing starts it', async () => {
+  const dir = newRepo(), off = { SANAD_DOCKER: '["node","-e","process.exit(1)"]' };
+  write(stateDir(dir), 'start.mjs', "export default ({ service }) => service('db', 'some/db:1');");
+  await says(run('scripts/remote.mjs', ['app'], { cwd: dir, env: off }), /^remote: Docker is off on this PC\. Only the developer starts it: .*ask them in one line\s*$/, 2);
+});
+test('the app stops by itself, with its services, two hours after the last commit or `app wait`', async () => {
+  const { dir, env, tool, home } = twoPcs(), docker = fakeDocker(home, env), state = stateDir(dir), about = path.join(state, `app-${path.basename(dir)}.json`);
+  sh(dir, 'config', '--unset', 'sanad.remoteHost');
+  write(state, 'start.mjs', "export default ({ service }) => service('db', 'some/db:1');");
+  const app = tool('remote', ['app']), used = (hours) => fs.utimesSync(about, new Date(), new Date(Date.now() - hours * 3_600_000)), fresh = () => Date.now() - fs.statSync(about).mtimeMs < 60_000;
+  const wait = () => says(tool('remote', ['app', 'wait']), /it runs/, 0);
+  await wait(); used(1.9); await wait(); assert.ok(fresh(), 'app wait begins the two hours again');
+  used(1.9); lateAfter(dir, 7); assert.ok(await until(fresh), 'a commit too');
+  used(2.1); await says(app, /^app: stopped by itself, two hours after .*$/m, 0); assert.match(docker().at(-1), /^rm -f -v \S+-db$/);
+});
+test('run without a second PC runs here, with its environment and its exit code', async () => {
+  const dir = newRepo();
+  await says(run('scripts/remote.mjs', ['run', 'node -e "console.log(process.env.A); process.exit(3)"'], { cwd: dir, env: { A: 'b c' } }), /^b c\s*$/, 3);
+  await says(run('scripts/remote.mjs', ['run', 'two', 'words'], { cwd: dir }), /remote\.mjs run "<command>"/);
+});
+});
