@@ -1,0 +1,11 @@
+/* The look of the plan page. scripts/html.mjs puts it into each page. */
+:root { color-scheme: light dark }
+body { max-width: 58rem; margin: auto; padding: 2rem; font: 17px/1.65 system-ui, sans-serif; overflow-wrap: break-word }
+h2 { margin-top: 2.5rem } li { margin: .4rem 0 } li strong { color: light-dark(#0a6b5d, #5fd0bb) }
+table { border-collapse: collapse; display: block; overflow-x: auto } td:has(code) { min-width: 11rem }
+th, td { padding: .6rem .8rem; text-align: match-parent; vertical-align: top }
+th, td, img { border: 1px solid #8885 } th, code, pre { background: #8882 }
+pre { padding: 1rem; white-space: pre-wrap } code { direction: ltr; unicode-bidi: isolate }
+pre, code, small { overflow-wrap: anywhere } small { unicode-bidi: isolate; opacity: .75 }
+input { position: absolute; opacity: 0 } img { max-width: 100%; cursor: zoom-in } :focus-visible + img { outline: 3px solid }
+label:has(:checked) { position: fixed; inset: 0; overflow: auto; background: Canvas } :checked + img { max-width: none; cursor: zoom-out }

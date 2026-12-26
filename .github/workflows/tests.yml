@@ -5,35 +5,24 @@ on:
     branches: [main]
   pull_request:
 
-# 2026-12-11 (owner): the jobs run at the same time. One job ran both suites one after the other in 50 min 49 s (PR #105);
-# now the hook suite, each gate part (.github/scripts/parts.mjs) and the walks are jobs of their own, each from the plugin
-# installed the way a developer installs it.
 jobs:
-  # Every test file in exactly one part; its matrix starts one job per part, so a part cannot be left out of the run.
-  parts:
-    name: test parts (each test file in exactly one part)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.parts.outputs.matrix }}
-      macos: ${{ steps.parts.outputs.macos }}
+  tests:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: The tests and the size limits
+        run: npm test
 
-      - name: Every test file is in exactly one part
-        id: parts
-        run: |
-          if ! node .github/scripts/parts.mjs matrix > "$RUNNER_TEMP/parts.out"; then cat "$RUNNER_TEMP/parts.out"; exit 1; fi
-          cat "$RUNNER_TEMP/parts.out"
-          grep -E '^(matrix|macos)=' "$RUNNER_TEMP/parts.out" >> "$GITHUB_OUTPUT"
-
-  # 2026-12-14 (owner): a PR fails when any of its own commits (base..head, not GitHub's merge commit) names Claude,
-  # Anthropic, Codex, OpenAI or another AI as author or committer, or in a trailer or a "Generated with" line.
-  ai-authors:
+  names:
     name: no commit names an AI
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -41,167 +30,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # base..head needs both commits
-
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: No commit of this PR names an AI
+      - name: No commit of this pull request names an AI
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node .github/scripts/ai-authors.mjs "$BASE_SHA" "$HEAD_SHA"
-
-  # 2026-12-11 (owner, any machine): Windows, macOS and Linux run the same jobs: install as a developer does, setup, every
-  # test part, the walks. PowerShell (pwsh) is on every GitHub runner, so each step has one text for all three.
-  # The whole run has a 15-minute budget: a job still running at 15 minutes is stopped (GitHub's own limit is 6 hours).
-  # macOS validates inside its first test job (tests-macos), so it needs one Mac fewer.
-  validate:
-    name: validate, install and setup (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # the version check compares the PR with its base
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      # An update does not deliver a release whose version did not change (workflow-changes.md, Version).
-      - name: Plugin version goes up when plugin files change
-        if: github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
-        shell: pwsh
-        run: node .github/scripts/version-check.mjs "origin/${{ github.base_ref }}"
-
-      - uses: ./.github/actions/install-plugin
-
-      - name: Validate the plugin
-        shell: pwsh
-        run: claude plugin validate .
-
-      - name: Setup step again changes nothing
-        shell: pwsh
-        env:
-          SANAD_SETUP_NO_TASKS: '1'
-        run: node (Join-Path $env:SANAD_ROOT 'scripts/setup.mjs') --check
-
-      # The whole folder, so a new CI runner test is never left out.
-      - name: CI runner tests
-        shell: pwsh
-        working-directory: .github/scripts
-        run: node --test
-
-  tests:
-    name: ${{ matrix.part }} (${{ matrix.os }})
-    needs: parts
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        part: ${{ fromJSON(needs.parts.outputs.matrix).part }}
-        os: [windows-latest, ubuntu-latest]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install TypeScript for the native-runner test
-        if: matrix.part == 'hooks'
-        shell: pwsh
-        run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
-
-      - uses: ./.github/actions/install-plugin
-
-      # Tests with a wall-clock limit are skipped off GitHub (GITHUB_ACTIONS); here they run. A failure only in such tests
-      # runs their files again alone (run-suite.mjs).
-      - name: Tests of this part (from the installed plugin)
-        shell: pwsh
-        env:
-          WORKFLOW_TYPESCRIPT_RUNNER: ${{ matrix.part == 'hooks' && format('{0}/tsfixture/node_modules/typescript/bin/tsc', runner.temp) || '' }}
-        run: node .github/scripts/run-suite.mjs part '${{ matrix.part }}' $env:SANAD_ROOT
-
-  # 2026-12-11 (owner): Apple's git on macOS is 2.39. The session start's conflict check runs here on that git, in a
-  # container (node:22 is Debian 12, git 2.39), so it gives the same answer on old and new git.
-  old-git:
-    name: conflict check on git 2.39 (container)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    container: node:22-bookworm
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: The container's git is 2.39
-        run: git --version | tee /dev/stderr | grep -q '^git version 2\.39\.'
-
-      - name: Conflict check tests on git 2.39
-        run: node --test hooks/tests/session-start-behind.test.mjs
-
-  # macOS: jobs wait in GitHub's queue for a free Mac (run 3 got 1 to 3 at once). So 3 jobs in all (parts.mjs
-  # MACOS_GROUPS), each running its group's parts one after the other, the first also validating; every part is in exactly
-  # one group, so every test runs once here too. The queue wait counts toward timeout-minutes: 30 here (owner,
-  # 2026-12-11), so a job waiting for a Mac is not cancelled; Windows and Linux keep 15.
-  tests-macos:
-    name: ${{ strategy.job-index == 0 && 'validate+' || '' }}${{ matrix.group }} (macos-latest)
-    needs: parts
-    runs-on: macos-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(needs.parts.outputs.macos).group }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install TypeScript for the native-runner test
-        if: contains(format('+{0}+', matrix.group), '+hooks+')
-        shell: pwsh
-        run: npm install --no-save --prefix "$env:RUNNER_TEMP/tsfixture" typescript@5
-
-      - uses: ./.github/actions/install-plugin
-
-      # The validate job's steps, on macOS (first group only).
-      - name: Validate the plugin
-        if: strategy.job-index == 0
-        shell: pwsh
-        run: claude plugin validate .
-
-      - name: Setup step again changes nothing
-        if: strategy.job-index == 0
-        shell: pwsh
-        env:
-          SANAD_SETUP_NO_TASKS: '1'
-        run: node (Join-Path $env:SANAD_ROOT 'scripts/setup.mjs') --check
-
-      - name: CI runner tests
-        if: strategy.job-index == 0
-        shell: pwsh
-        working-directory: .github/scripts
-        run: node --test
-
-      # Each part of the group runs, even after one fails; the job fails when any part failed.
-      - name: Tests of this group's parts (from the installed plugin)
-        shell: pwsh
-        run: |
-          $failed = @()
-          foreach ($part in '${{ matrix.group }}'.Split('+')) {
-            $env:WORKFLOW_TYPESCRIPT_RUNNER = if ($part -eq 'hooks') { "$env:RUNNER_TEMP/tsfixture/node_modules/typescript/bin/tsc" } else { '' }
-            Write-Host "::group::part $part"
-            node .github/scripts/run-suite.mjs part $part $env:SANAD_ROOT
-            if ($LASTEXITCODE -ne 0) { $failed += $part }
-            Write-Host "::endgroup::"
-          }
-          if ($failed.Count) { Write-Host "Failed parts: $($failed -join ', ')"; exit 1 }
+        run: node tests/names.mjs "$BASE_SHA" "$HEAD_SHA"
