@@ -17,7 +17,7 @@ if (fs.existsSync(file('off')) && !said.includes(' config ')) {
 }
 if (args[0] === 'compose') {
   const own = COMPOSE_FILE.split(path.delimiter).find((f) => f.endsWith('-own.yml'));
-  if (own) fs.copyFileSync(own, file('own.yml'));
+  if (own) fs.writeFileSync(file('own.yml'), fs.readFileSync(own)); // two at once: on Windows a copy locks the file, this does not
   if (said.includes(' config ')) end(0, fs.readFileSync(file('config.json'), 'utf8').replaceAll('PROJECT', project).replaceAll('CWD', JSON.stringify(process.cwd()).slice(1, -1)));
   if (args[1] === 'build') save('images', [...load('images'), /image: (sanad2\S+)/.exec(fs.readFileSync(own, 'utf8'))[1]]);
   if (args[1] === 'pull') save('images', [...load('images'), 'postgres:16']);
