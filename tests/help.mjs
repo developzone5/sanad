@@ -13,7 +13,7 @@ process.env.GIT_CONFIG_GLOBAL = path.join(temp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.SANAD_SSH = '["no-ssh-in-tests"]'; // no test reaches a real second PC
 process.env.SANAD_ROOM = '{"there":{"free":20,"load":0}}'; // and no test depends on how full this one is
-fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Dev\n\temail = dev@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n');
+fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Dev\n\temail = dev@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n'); // no git tidies up in the background while a test copies its repository
 process.on('exit', () => { try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the system clears its temp folder */ } });
 
 const lib = await import('../scripts/lib.mjs');
