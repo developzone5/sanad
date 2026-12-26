@@ -260,7 +260,8 @@ function judgeScripts(program, words) {
     if (commands) judgeAll(text, /\.ps1$/i.test(name), true, from);
   };
   const lookFile = (w) => {
-    const text = /\.(?:exe|dll|com)$/i.test(w) ? '' : read(path.resolve(base, native(w)));
+    const at = (word) => read(path.resolve(base, native(word))),
+      text = /\.(?:exe|dll|com)$/i.test(w) ? '' : at(w) || at(w.replaceAll('\\', '/')); // PowerShell takes `\` on every system
     look(text, w, base, !/\.(?:py|rb|pl|[cm]?[jt]s)$/i.test(w));
     return text;
   };

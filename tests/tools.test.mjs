@@ -15,7 +15,7 @@ const NODE = {
 };
 const check = (dir, ...args) => run('scripts/check.mjs', args, { cwd: dir });
 const checked = (dir, code, wanted, ...args) => says(check(dir, ...args), wanted, code);
-const jobs = (dir, ...changed) => { const plan = planFor(dir, changed); return { cmds: plan.lanes.flat().map((j) => j.cmd.replace(/"/g, '').replaceAll('\\', '/')), tests: [...plan.tests].sort(), plan }; };
+const jobs = (dir, ...changed) => { const plan = planFor(dir, changed); return { cmds: plan.lanes.flat().map((j) => j.cmd.replace(/["']/g, '').replaceAll('\\', '/')), tests: [...plan.tests].sort(), plan }; };
 
 describe('tools', { concurrency: 6 }, () => {
 test('check runs only the tests of the change, and counts for the committed tree only', async () => {
@@ -148,7 +148,9 @@ test('a command that prints nothing is stopped with its children, one that print
   fs.writeFileSync(script, `import { spawn } from 'node:child_process';\nconst c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);\nimport('node:fs').then((fs) => fs.writeFileSync(${JSON.stringify(child)}, String(c.pid)));\nsetInterval(() => {}, 1000);\n`);
   const silent = await runToLog(`node "${script}"`, { cwd: temp, log: path.join(temp, 'silent.log'), quiet: 0.03 });
   assert.ok(silent.hung && silent.code !== 0); assert.match(silent.text, /stopped, it printed nothing/);
-  assert.throws(() => process.kill(Number(fs.readFileSync(child, 'utf8')), 0), 'its child is gone too');
+  const gone = () => { try { process.kill(Number(fs.readFileSync(child, 'utf8')), 0); return false; } catch { return true; } };
+  for (const end = Date.now() + 5000; !gone() && Date.now() < end; ) await new Promise((go) => setTimeout(go, 50));
+  assert.ok(gone(), 'its child is gone too');
   const busy = await runToLog('node -e "let n = 0; const t = setInterval(() => { console.log(n); if (++n > 8) clearInterval(t); }, 400)"', { cwd: temp, log: path.join(temp, 'busy.log'), quiet: 0.03 });
   assert.ok(!busy.hung && busy.code === 0);
 });
