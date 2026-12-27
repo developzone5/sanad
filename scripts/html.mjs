@@ -31,6 +31,8 @@ const SAYS = {
 /** The class of a line that begins with a sign: page.css gives each its place and its color. */
 const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '☆': 'other', '§': 'said' };
 const SIGN = /^[\s*_]*([✘★☆✔§])\uFE0F?[\s*_:]*(.*)$/u;
+/** The line of a task without a ticket, as the form names it and as an Arabic page shows it. */
+const NO_LINK = /^(\W*)(?:No link|بلا رابط):/i;
 /** A line that is only a link or an address. */
 const ONLY_LINK = /^\s*(?:\[[^\]]+\]\([^\s()]+\)|https?:\/\/\S+)[\s.]*$/;
 
@@ -120,6 +122,17 @@ export function pageOf(markdown, ...folders) {
   const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
     colored = (kind) => (kind ? ` class="${kind}"` : '');
+  /** The words that the form fixes in English, in Arabic on an Arabic page. Code, addresses and file names stay. */
+  function inArabic(lines) {
+    let inCode = false;
+    return lines.map((line) => {
+      if (/^\s*```/.test(line)) inCode = !inCode;
+      if (inCode) return line;
+      return line
+        .replace(NO_LINK, '$1بلا رابط:')
+        .replace(/`[^`]*`|\]\([^)]*\)|\bPart (\d+)\b/g, (all, number) => (number ? `الجزء ${number}` : all));
+    });
+  }
   function row(line, name, kind) {
     return `<tr${colored(kind)}>${cellsOf(line)
       .map((cell) => tag(name, cell, inline(cell.replaceAll('\\|', '|'), true)))
@@ -168,7 +181,7 @@ export function pageOf(markdown, ...folders) {
         else html += number ? `<ol start="${number}">${item}</ol>` : `${kind ? list : '<ul>'}${item}</ul>`;
       } else if (inside && /^\s*`.*:\d+(?:-\d+)?`\s*$/.test(line)) html += `<p class="where" dir="ltr">${inline(line.trim())}</p>`;
       else if (/[^\s-]/.test(line)) {
-        const kind = wrong(line) || (part === 1 && !/^\W*No link:/i.test(line) ? 'lead' : ''); // `lead`: the problem in plain words
+        const kind = wrong(line) || (part === 1 && !NO_LINK.test(line) ? 'lead' : ''); // `lead`: the problem in plain words
         html += kind ? lined('p', line, part).replace(/^<p( class="no")?/, `<p class="${kind}"`) : lined('p', line, part);
       }
     }
@@ -257,6 +270,7 @@ export function pageOf(markdown, ...folders) {
     }
     return html + (open ? '</details>' : '');
   }
-  const title = markdown.split('\n')[0].replace(/^#+ /, '');
-  return `<!DOCTYPE html>\n${tag('html', own, `${HEAD}\n<title>${esc(title)}</title>\n${whole(markdown.split(/\r?\n/))}\n`)}`;
+  const title = markdown.split('\n')[0].replace(/^#+ /, ''),
+    lines = markdown.split(/\r?\n/);
+  return `<!DOCTYPE html>\n${tag('html', own, `${HEAD}\n<title>${esc(title)}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
 }
