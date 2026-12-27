@@ -72,7 +72,7 @@ test('the page: two sizes, the plan page with its parts in order, prove before t
   assert.match(page, /\*\*Small\*\*[^\n]*\*\*Normal\*\*/);
   const parts = ['**2. Plan', '1.` The task**', '2.` How the code works before the change**', '3.` The solution**', '4.` Your decision**', '5.` Files that change**', '6.` All examples**', '7.` Other technical decisions**', '**A split.**', '**3. Build.**'].map((part) => page.indexOf(part));
   assert.ok(parts.every((at, i) => at > (parts[i - 1] ?? 0)), String(parts));
-  assert.match(page, /Never an invented or simplified format/); assert.match(page, /The words of the whole page, the folded parts and "What was done" too: everyday words[^\n]*explained in a few words in brackets where it comes first[^\n]*as somebody sees it[^]*the result, as they see it[^\n]*can be read alone/);
+  assert.match(page, /Never an invented or simplified format/); assert.match(page, /words of the whole page[^\n]*everyday words[^\n]*in brackets where it comes first[^\n]*as somebody sees it[^]*can be read alone[^]*wait for their go, in a Small task[^\n]*No code and no test is written before it/);
   assert.match(page, /at most 15 words[^]*`✘`[^]*`★` why this one, `☆` what else[^]*search all its documents; two that disagree are both named[^]*the lock comes before the door/);
   assert.match(page, /At the start of each of the six steps[^\n]*what is left, and whether you need anything/); assert.match(page, /in two calls: `git add <file> <file>`, then `git commit`/);
   assert.match(page, /\*\*Then your turn ends\.\*\*[^]*Write push when you have tried it\.[^]*only after their word/);

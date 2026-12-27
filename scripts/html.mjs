@@ -5,13 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, textOf } from './lib.mjs';
 
-const HEAD = `<meta charset="utf-8">\n<style>\n${textOf(ROOT + '/page.css')}</style>`;
+const HEAD = `<meta charset="utf-8">\n<style>\n${textOf(ROOT + '/page.css').replace(/{font:(\w+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
 const LIST = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
 const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s()]+)\)|[^`!*[]+|./g;
 /** The path of a file: its folder and its name, maybe with a line. */
 const PATH = /^((?:[^\s/:]+\/)+)([^\s/]+\.\w+(?::[\d-]+)?)$/;
 /** Arabic words in a row with the numbers between them, or all that stands in brackets without a Latin letter. */
 const ARABIC = /(?<=\()[^()A-Za-z]*\p{scx=Arabic}[^()A-Za-z]*(?=\))|\p{scx=Arabic}+(?:[\s\d.,:/-]+\p{scx=Arabic}+)*/gu;
+/** Latin words in a row with all between them, such as `.NET`, `C#` or `Release 5 (beta)`, and a number with a sign, such as 2026-12-27, -5 or 90%. */
+const LATIN =
+  /(?:(?<=^|[\s(«"'])[.@#$~/\\-]+)?(?:\d[\d.,]*)?[A-Za-z](?:[^\p{scx=Arabic}()]|\([^\p{scx=Arabic}()]*\))*|(?<![\d.,])[+−-]?\d+(?:[-–+/]\d+)+%?|(?<![\d.,])[+−-]\d[\d.,]*%?|\d[\d.,]*%/gu;
 
 /** The words for the signs of a plan, by the part where they stand. The first field of the task says which language the plan is in. */
 const SAYS = {
@@ -20,14 +23,19 @@ const SAYS = {
     2: { '✘': 'The cause:' },
     3: { '★': 'Why this one:', '☆': 'What else was possible:', before: 'Before', after: 'After' },
     4: { '★': 'My advice:', '✔': 'If yes:', '✘': 'If no:', '§': 'Where it is said:' },
+    sides: { front: 'Front-end', back: 'Back-end' },
   },
   من: {
     0: { '✔': 'ما أُغلق', '✘': 'ما بقي', was: 'قبل', now: 'الآن' },
     2: { '✘': 'السبب:' },
     3: { '★': 'لماذا هذا الحل:', '☆': 'ما البديل:', before: 'قبل', after: 'بعد' },
     4: { '★': 'رأيي:', '✔': 'إذا نعم:', '✘': 'إذا لا:', '§': 'أين ذُكر:' },
+    sides: { front: 'فرونت اند', back: 'باك اند' },
   },
 };
+/** The row of the task that says which side changes, and how a text names each side. */
+const SIDE_ROW = /^\s*\|[\s*]*(?:Side|الجهة)[\s*:]*\|/i;
+const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
 /** The class of a line that begins with a sign: page.css gives each its place and its color. */
 const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '☆': 'other', '§': 'said' };
 const SIGN = /^[\s*_]*([✘★☆✔§])\uFE0F?[\s*_:]*(.*)$/u;
@@ -37,15 +45,32 @@ const NO_LINK = /^(\W*)(?:No link|بلا رابط):/i;
 const ONLY_LINK = /^\s*(?:\[[^\]]+\]\([^\s()]+\)|https?:\/\/\S+)[\s.]*$/;
 
 const esc = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-/** Each run of Arabic stands alone, so it does not turn the words and numbers around it. */
-const words = (text) => esc(text).replace(ARABIC, '<bdi>$&</bdi>');
-/** A text goes the way most of its words do, else as the page does. Code and brackets, the place of a translation, do not count. */
-function tag(name, text, inner) {
-  if (ONLY_LINK.test(text)) return `<${name}><bdi>${inner}</bdi></${name}>`; // it stands where the page begins, whatever its words are
+/**
+ * The words that go the other way than their line stand alone, so they turn nothing around them. `right`: the line goes from right to left.
+ * Its Latin words stand alone then, never its Arabic ones: between a Latin word and a number they would let both change places.
+ */
+function words(text, right = false) {
+  if (!right) return esc(text).replace(ARABIC, '<bdi>$&</bdi>');
+  let html = '',
+    at = 0;
+  for (const { index, 0: run } of text.matchAll(LATIN)) {
+    const own = run.replace(/[^A-Za-z\d)#+%]+$/, ''); // the spaces and the point behind it belong to the line
+    html += `${esc(text.slice(at, index))}<bdi dir="ltr">${esc(own)}</bdi>`;
+    at = index + own.length;
+  }
+  return html + esc(text.slice(at));
+}
+/** The way a text goes, as most of its words do. '' when none wins: as the page. Code and brackets, the place of a translation, do not count. */
+function wayOf(text) {
   const own = text.replace(/`[^`]*`|\([^()]*\)/g, ''),
     count = (word) => own.match(word)?.length ?? 0,
     more = count(/\p{scx=Arabic}+/gu) - count(/[a-z]+/gi);
-  return `<${name}${more ? ` dir="${more > 0 ? 'rtl' : 'ltr'}"` : ''}>${inner}</${name}>`;
+  return more ? (more > 0 ? 'rtl' : 'ltr') : '';
+}
+function tag(name, text, inner) {
+  if (ONLY_LINK.test(text)) return `<${name}><bdi>${inner}</bdi></${name}>`; // it stands where the page begins, whatever its words are
+  const way = wayOf(text);
+  return `<${name}${way && ` dir="${way}"`}>${inner}</${name}>`;
 }
 
 /** Is most of this text Arabic? Code does not count. */
@@ -98,14 +123,15 @@ export function pageOf(markdown, ...folders) {
     console.log('This picture is not in the page: ' + file);
     return words(`${name} (${file})`);
   }
-  const inline = (text, narrow = false) =>
+  const goesRight = (text) => (wayOf(text) || (arabic ? 'rtl' : '')) === 'rtl';
+  const inline = (text, narrow = false, right = goesRight(text)) =>
     text.replace(INLINE, (all, code, name, file, bold, link, address) => {
       if (file) return picture(name, file);
-      if (link) return `<a href="${esc(address)}">${words(link)}</a>`;
-      if (bold) return `<strong>${inline(bold, narrow)}</strong>`;
+      if (link) return `<a href="${esc(address)}">${words(link, right)}</a>`;
+      if (bold) return `<strong>${inline(bold, narrow, right)}</strong>`;
       const [, folder, own] = (narrow && code?.length > 24 && PATH.exec(code)) || [];
       if (own) return `<code>${words(own)}</code><br><small dir="ltr">${words(folder)}</small>`;
-      return code ? `<code>${words(code)}</code>` : words(all);
+      return code ? `<code>${words(code)}</code>` : words(all, right);
     });
   const fields = (partOf(markdown.split(/\r?\n/), 1) ?? []).map((line) => cellsOf(line)[0]?.replace(/[*:]/g, '').trim().toLowerCase()),
     says = SAYS[Object.keys(SAYS).find((who) => fields.includes(who))] ?? {}; // another language keeps its signs
@@ -116,8 +142,12 @@ export function pageOf(markdown, ...folders) {
     if (!label) return tag(name, text, inline(text) + more);
     if (!part && name === 'li') return tag(name, rest, inline(rest) + more).replace('<li', `<li class="${KIND[sign]}"`); // its list has the label
     const own = rest.split('**').length % 2 ? rest : rest.replace('**', ''), // the sign stood inside bold words
-      said = own.startsWith(label) ? own.slice(label.length).trim() : own;
-    return tag(name, label + ' ' + said, `<strong>${label}</strong> ${inline(said)}${more}`).replace(/^<\w+/, `$& class="${KIND[sign]}"`);
+      said = own.startsWith(label) ? own.slice(label.length).trim() : own,
+      all = label + ' ' + said;
+    return tag(name, all, `<strong>${label}</strong> ${inline(said, false, goesRight(all))}${more}`).replace(
+      /^<\w+/,
+      `$& class="${KIND[sign]}"`,
+    );
   }
   const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
@@ -236,7 +266,14 @@ export function pageOf(markdown, ...folders) {
     }
     return `<details class="file"><summary><b dir="ltr">${words(own)}</b><small dir="ltr"><ins>+${size.plus}</ins> <del>−${size.minus}</del></small><small dir="ltr">${words(folder ?? '')}</small>${told('was', was)}${told('now', now)}</summary>${html && `<div class="code">${html}</div>`}</details>`;
   }
-  /** The order: the title with the ticket, the task, "What was done" when there is one, the rest of the plan.
+  /** `front-end: only the page of loans`: each side as a colored word, then what is said about it. Another word, such as mobile, stays as it is. */
+  function sidesOf(text) {
+    const [, names, more = ''] = /^([^:]*):?\s*(.*)$/.exec(text),
+      known = Object.keys(SIDES).filter((side) => SIDES[side].test(names)),
+      shown = known.length ? known.map((side) => [side, says.sides?.[side] ?? side]) : [['', names.trim()]];
+    return tag('p', text, shown.map(([side, name]) => `<b class="side ${side}">${words(name)}</b>`).join('') + ' ' + inline(more));
+  }
+  /** The order: the title with the ticket and the side that changes, the task, "What was done" when there is one, the rest of the plan.
    *  Folded: 5 and later, all without a number after the plan began, and the small parts of "What was done". */
   function whole(lines) {
     const parts = partsOf(lines),
@@ -245,8 +282,10 @@ export function pageOf(markdown, ...folders) {
     const end = parts.findIndex(([line], i) => i > first && /^##?\s/.test(line)),
       task = parts.splice(first, (end < 0 ? parts.length : end) - first),
       done = new Set(parts.slice(1, first)),
-      link = task[0].findIndex((line) => ONLY_LINK.test(line));
+      link = task[0].findIndex((line) => ONLY_LINK.test(line)),
+      sides = task[0].filter((line) => SIDE_ROW.test(line)).map((line) => sidesOf(cellsOf(line)[1] ?? ''));
     if (first && link > 0) parts[0].splice(1, 0, ...task[0].splice(link, 1));
+    task[0] = task[0].filter((line) => !SIDE_ROW.test(line));
     parts.splice(Math.min(first, 1), 0, ...task);
     let html = '',
       open = 0, // the size of the heading that is folded now
@@ -267,6 +306,7 @@ export function pageOf(markdown, ...folders) {
       }
       const body = blocks(own, part);
       html += part === 4 ? `<section class="ask">${body}</section>` : body;
+      if (own === parts[0]) html += sides.join('');
     }
     return html + (open ? '</details>' : '');
   }
