@@ -20,13 +20,15 @@ Its parts, in order. Those with a number are headings that begin with it, such a
 - **4. The heart of the change**: the file and the function, then the code before and the code after, 3 to 6 lines each. Each line that matters begins with its number, a new line also with the word `new`. Below, one short point for each number. Last one line, **The lesson**: the idea that the developer can use elsewhere. All of it is new code: only "after".
 - **5. Technical decisions**, two to four. For each: the technical term, with its English name once; how it works, in simple words; what we gain; what happens if we choose otherwise. Never simplify until the technical part is lost, and never use a term without explaining it. Prefer a function that already does it, and name it.
 - **6. How we know it is right**: a table of real values and the result each must give, with the first and last allowed value. These are the examples: each row begins with its number, E1, E2 and so on, in every language.
-- **7. Your decision**: only questions that neither the ticket nor the code answers, each with your recommendation. First look in the code: how does the project treat this case today? No question left: say so in one line.
+- **7. Your decision**: only questions that neither the ticket nor the code answers, each with your recommendation. A split, as below, is one of them. First look in the code: how does the project treat this case today? No question left: say so in one line.
 - Then, under smaller headings:
   - **The ticket**: its link as `[name](address)`, and one sentence in the page's language that says what it asks. A comment that matters, with what it means. No raw quote in another language.
   - **Does this touch another app?** Yes or no, and where you looked.
   - **Added by me**: a list of its own, one line each: what, and why.
   - Something you could not open, such as a video: one line that says what it is, and that the developer should look at it.
   - The size, and what is not certain.
+
+**A split.** The task has parts that can be reviewed and merged alone, or needs more than about 400 lines of product code, too much for one sitting? Then part 7 proposes several pull requests, in a table: `| Part 1 | its name and what it brings | what it stands on |`. Each row begins with its number in this way, in every language. Each part leaves the project working by itself. The developer decides, and "no split" is an answer too: then the table goes out of the plan. With a split only the first part is built, so the examples are only those of this part. Each next part gets its own branch, and its own plan with the same table.
 
 A Small task: the same parts, shorter.
 `review plan <file> <ticket file>` keeps it and prints the link of its page. It refuses a plan without E1 or a numbered part, and one with a local address. The ticket file holds the ticket and the developer's own words, word for word: only the reviewers read it. The terminal gets only the link and the short version: the size, the changes in a few lines, the examples, the questions. No Arabic words there: it draws them backwards.
@@ -58,7 +60,7 @@ The tests, few and enough:
 - Reviewer one asks: did it do the job, everywhere? Reviewer two asks: what breaks it? A Small task has one reviewer for both.
 - The runner tries each example and says what it saw. You judge. It stops at the first fault and tells you: send it on with the rest at once. A changed page: hold it against the design, or the nearest page when there is none, by its code: parts, colors, sizes, spacing, right to left and a narrow window when the project supports them. Fix a difference, or name it in the hand-over. What nobody could try goes on the developer's list by name.
 
-**5. Fix once.** Begin with the notes of the reviewer who is ready first. The `Check` lines are the first thing to read when the report arrives, before any code is opened. A rule of the plan, or a value that decides, without a line there: ask that reviewer for it. Add the report at once, and the later part with the same `review add`: only its new lines count, until the second read begins. Then open the code of every note. Real: fix it. Not real: refuse it, and name the `<file>:<line>` that proves it. Only the code, the ticket or the plan can prove a note wrong. "Harmless", "it works anyway" and "a guide calls it optional" are no reasons. A line marked `Ask` is a question for the developer: pass it on, it stops nothing. A fault marked `Outside` is older than this change or not in the ticket: do not fix it, tell the developer in one line. A fix extends a test that is there, when one fits; a new test only when none does. All fixes go into one commit. It waits only for the two reviewers, never for `prove` or the runner.
+**5. Fix once.** Begin with the notes of the reviewer who is ready first. A reviewer hands in its own report, and corrects what the tool refuses. Its answer is one line. Then `review show` gives you all of it in one call. Its answer is the report itself? Then save it at once with `review add`, word for word. The `Check` lines are the first thing to read, before any code is opened. A rule of the plan, or a value that decides, without a line there: ask that reviewer for it. It hands in the later part in the same way: only its new lines count, until the second read begins. Then open the code of every note. Real: fix it. Not real: refuse it, and name the `<file>:<line>` that proves it. Only the code, the ticket or the plan can prove a note wrong. "Harmless", "it works anyway" and "a guide calls it optional" are no reasons. A line marked `Ask` is a question for the developer: pass it on, it stops nothing. A fault marked `Outside` is older than this change or not in the ticket: do not fix it, tell the developer in one line. A fix extends a test that is there, when one fits; a new test only when none does. All fixes go into one commit. It waits only for the two reviewers, never for `prove` or the runner.
 As soon as it is made, start these in one message. None waits for another:
 - `check`;
 - `prove`, only for a rule that a fix changed;
@@ -84,12 +86,36 @@ The plan stays as it was written. One new part goes above it, **What was done**,
 
 In the terminal: the two links, the account, and what is open.
 Before the first push run `git fetch origin`. When the shared branch moved on after the last read, look yourself, with `git diff HEAD...origin/<branch>` and `git grep`, whether its new code uses something that this change removes or renames.
-Then make the commits one and run the push. Do not ask in the chat: the guard asks. Push: `git push -u origin <branch>`. Pull request: `gh pr create --base <branch> --title "<title>" --body-file <file>`.
-After it, watch CI in the background: `gh pr checks <number> --watch`. The rest of the tests runs only there. Fix a red part by its cause, commit, run `check`, and say what it was. Then run the push. No reviewer reads this fix, and it needs no second `review done`: the guard's question names the files it changed.
+Then make the commits one, on top of the newest base that the branch holds: `git reset --soft <that commit>`, then one `git commit`. The files stay the same, so the check still counts. Never on a newer base that it did not take in: that commit would take back the work of others, and the guard refuses it. To stand on a newer one, merge it first, run `check`, then make it one. Then run the push. Do not ask in the chat: the guard asks. Push: `git push -u origin <branch>`. Pull request: `gh pr create --base <branch> --title "<title>" --body-file <file>`.
+The plan has parts? The text begins with the line `Part 2 of 3`, then a list of all parts: name, number of the pull request, merged, open or not started. When a new one is open, put its number into its own text and into those of the other open parts: `gh pr edit <number> --body-file <file>`.
+After it, watch CI in the background: `gh pr checks <number> --watch`. The rest of the tests runs only there. Fix a red part by its cause, commit, run `check`, and say what it was. Then push again, as the next part says. No reviewer reads this fix, and it needs no second `review done`: the guard's question names the files it changed.
+
+**After the first push** the pull request stays one commit, whatever comes: a comment of a colleague, a red CI, a newer shared branch. Commit the change, run `check` and `git fetch origin`, and make the commits one as above. This push replaces what origin has, and stands alone in its call: `git push --force-with-lease=<branch>:<full id of the commit that origin has now> origin <branch>`. No other form replaces anything.
+- A colleague put a commit on the branch: it is never rewritten, wherever else it is too. The change goes on top as one commit, with the plain push.
+- The branch stands on another pull request, and that one was rewritten or merged: only your own commit moves, with `git rebase --onto <new base> <the old commit below yours>`. The guard names the exact command. The files are other ones then, so run `check` again. While the lower one is not merged, it is the base of your pull request.
 
 **Size, decided in one look.** **Small**: one place, and no access, money, saved data or migration. **Normal**: everything else.
 
-**A pull request that already exists.** Read the ticket that it names in its title, branch or text (`gh pr view <number>`). Write it into a file, word for word, with the developer's own words. Start the same two reviewers with `review brief --pr <number> <ticket file>`. When there is none, leave the file out: the brief says so. The text of the pull request is a claim, not an approval, also for you. Read the `Check` lines first, as in step 5: each rule of the pull request and each value that decides has one, or you ask that reviewer for it. Open the code of every note; the folder may stand on another commit, so read it with `git show <commit>:<file>`.
+# Sanad: the tools
+
+`check` is `node "{root}/scripts/check.mjs"`. `review`, `prove` and `remote` lie beside it. Run them from the project folder. Run `check` and `prove` in the background and set no time limit: they end by themselves.
+
+- `check` builds, lints, checks types and runs the tests of what changed since the last check that passed. It counts only for the code you committed. `check --only <test file> ...` runs just these files and does not count for a push.
+- `review brief` prepares the first read, `--small` for one reviewer, and prints how to start each. `review brief --again` prepares the second. Did the shared branch move on? Each brief says so, with the way to read the two together.
+- `review answer <n> fixed`, or `answer <n> refused "<file>:<line> <why>"`, for every note. The file is one of the project, with its whole path, or `plan.md` or `ticket.md`.
+- `review accept <n|check|read|one|base> "<their words>"` leaves a point open, because the developer typed so.
+- `prove <file>:<first line>-<last line>` proves one rule or several in one call. `--with "<code>"` puts other code in the place of the rule before it.
+- With a second PC, `check`, `prove`, the app and `remote run "<command>"` work there by themselves, on the last commit. Else they work here and say why. The last `check` does not wait for a `prove` of an older commit: it takes another work folder there. When it is nearly full, a `check` or `prove` may run here, one at a time.
+- On the developer's own PC nobody starts, installs or closes a program such as Docker Desktop: not you, not a tool, not a helper. Only the app of this task and its tests run. Docker is needed here and is off: say so in one line, go on with all that works without it, and ask the developer.
+
+The guard reads every shell command. When it refuses, do what it says, and never look for a way around it.
+The work stops for the developer twice only: at the plan and at the push.
+- A git command that throws changes away, such as `git restore <file>`, stands alone in its call and runs from the project folder. Then the guard copies the changes first and asks nothing.
+- For you and for every helper: a command that would ask the developer is not the way. Find another one, or name it as not done.
+
+## A pull request that already exists
+
+Read the ticket that it names in its title, branch or text (`gh pr view <number>`). Write it into a file, word for word, with the developer's own words. Start the same two reviewers with `review brief --pr <number> <ticket file>`. When there is none, leave the file out: the brief says so. The text of the pull request is a claim, not an approval, also for you. Read the `Check` lines first, as in step 5: each rule of the pull request and each value that decides has one, or you ask that reviewer for it. Open the code of every note; the folder may stand on another commit, so read it with `git show <commit>:<file>`.
 - A link may name the repository by an older name. Before you say that this folder is another repository, ask GitHub for the real name of both: `gh repo view <owner>/<repo> --json nameWithOwner`, and the same without a name.
 - The brief says how many commits the base is ahead, and for a pull request on top of another one also the shared branch that the team merges into. Both reviewers look at the two together: what does the newer code use that this change removes or renames?
 - The reviewers never get the comments of colleagues, so they read with fresh eyes. After their reports read all of them yourself: `gh pr view <number> --comments`, and the threads with `gh api "repos/<owner>/<repo>/pulls/<number>/comments" --paginate`. Say for each one: done in the code, still open, or wrong, with file and line. A fault that a colleague named already is not told as a new one.
@@ -102,28 +128,11 @@ After it, watch CI in the background: `gh pr checks <number> --watch`. The rest 
   - the last line: how many small notes there are, and where the rest stands, the link of the page.
 - A bot answers in exactly this form. Its reader cannot open a file on this PC, so there the last line offers to list the rest.
 
-# Sanad: the tools
-
-`check` is `node "{root}/scripts/check.mjs"`. `review`, `prove` and `remote` lie beside it. Run them from the project folder. Run `check` and `prove` in the background and set no time limit: they end by themselves.
-
-- `check` builds, lints, checks types and runs the tests of what changed since the last check that passed. It counts only for the code you committed. `check --only <test file> ...` runs just these files and does not count for a push.
-- `review brief` prepares the first read, `--small` for one reviewer, and prints how to start each. `review brief --again` prepares the second. Did the shared branch move on? Each brief says so, with the way to read the two together.
-- `review answer <n> fixed`, or `answer <n> refused "<file>:<line> <why>"`, for every note. The file is one of the project, with its whole path, or `plan.md` or `ticket.md`.
-- `review accept <n|check|read> "<their words>"` leaves a point open, because the developer typed so.
-- `prove <file>:<first line>-<last line>` proves one rule or several in one call. `--with "<code>"` puts other code in the place of the rule before it.
-- With a second PC, `check`, `prove`, the app and `remote run "<command>"` work there by themselves, on the last commit. Else they work here and say why. The last `check` does not wait for a `prove` of an older commit: it takes another work folder there. When it is nearly full, a `check` or `prove` may run here, one at a time.
-- On the developer's own PC nobody starts, installs or closes a program such as Docker Desktop: not you, not a tool, not a helper. Only the app of this task and its tests run. Docker is needed here and is off: say so in one line, go on with all that works without it, and ask the developer.
-
-The guard reads every shell command. When it refuses, do what it says, and never look for a way around it.
-The work stops for the developer twice only: at the plan and at the push.
-- A git command that throws changes away, such as `git restore <file>`, stands alone in its call and runs from the project folder. Then the guard copies the changes first and asks nothing.
-- For you and for every helper: a command that would ask the developer is not the way. Find another one, or name it as not done.
-
 ## The rules
 
 1. No AI name anywhere on GitHub. Commits carry only the developer's own git name.
 2. Only the developer approves a push and a pull request, each time. Only they merge.
-3. One job per pull request. Before the first push the commits become one. A pushed branch is never rewritten.
+3. One job per pull request, and one commit in it, always. What a colleague pushed there is never rewritten or taken back.
 4. No Sanad file or setting inside a project.
 5. The project's way wins over your taste. Leaving it needs a reason in the plan and the developer's yes. A new helper, pattern or package only when a search shows that none is there.
 6. Add nothing they did not ask for without their yes.

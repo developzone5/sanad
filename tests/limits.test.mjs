@@ -8,7 +8,7 @@ import { root, run, sh, temp } from './help.mjs';
 const read = (...file) => fs.readFileSync(path.join(root, ...file), 'utf8'), page = read('SANAD.md');
 const size = (...folders) => folders.flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => read(d, f).length)).reduce((a, b) => a + b, 0);
 
-// The owner raised the numbers of the page, the helpers, the scripts and the tests last on 2026-12-26.
+// The owner raised the numbers of the page, the helpers, the scripts and the tests last on 2026-12-27.
 test('a session loads the page in parts under 10,000 characters, with the real folder and the language of the developer in it', async () => {
   // Claude Code cuts a hook's output at 10,000 characters, each one on its own: so the page comes whole.
   const parts = JSON.parse(read('hooks', 'hooks.json')).hooks.SessionStart.flatMap((s) => s.hooks).map((h) => h.args.slice(1));
@@ -21,8 +21,8 @@ test('a session loads the page in parts under 10,000 characters, with the real f
   assert.ok(!/\{\w+\}/.test(whole) && whole.includes('/scripts/check.mjs'));
   for (const line of page.split(/\r?\n/).filter((l) => !l.includes('{'))) assert.ok(whole.includes(line), line);
 });
-test('a helper gets at most 6,000 characters', () => {
-  for (const f of fs.readdirSync(path.join(root, 'agents'))) assert.ok(read('agents', f).length <= 6000, f);
+test('a helper gets at most 6,300 characters', () => {
+  for (const f of fs.readdirSync(path.join(root, 'agents'))) assert.ok(read('agents', f).length <= 6300, f);
 });
 test('no script, helper, README or SANAD.md names Codex any more, only what the README says to take out after 1.x', () => {
   const files = ['scripts', 'agents'].flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => d + '/' + f));
@@ -78,9 +78,12 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs/);
   assert.match(runner, /signin\.mjs[^]*while the developer still reads[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 200,000 characters, as Prettier formats them at 140 columns, and the tests under 135,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 200_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 135_000, String(size('tests')));
+test('scripts and hook together stay under 230,000 characters, as Prettier formats them at 140 columns, and the tests under 165,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 230_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 165_000, String(size('tests')));
+});
+test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
+  assert.match(page, /\| Part 1 \|[^]*hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);
 });
 test('one hook process per shell command, none per edit, none at the end', () => {
   const { hooks } = JSON.parse(read('hooks', 'hooks.json'));

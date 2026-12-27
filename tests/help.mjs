@@ -12,13 +12,14 @@ process.env.SANAD_STATE = path.join(temp, 'state');
 process.env.GIT_CONFIG_GLOBAL = path.join(temp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.SANAD_SSH = '["no-ssh-in-tests"]'; // no test reaches a real second PC
-process.env.SANAD_ROOM = '{"there":{"free":20,"load":0}}'; // and no test depends on how full this one is
+for (const name of ['SANAD_BASE', 'SANAD_THERE', 'SANAD_LESS']) delete process.env[name]; // a check on the second PC sets them for its own run, not for these repositories
+process.env.SANAD_ROOM ='{"there":{"free":20,"load":0}}'; // and no test depends on how full this one is
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Dev\n\temail = dev@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n'); // no git tidies up in the background while a test copies its repository
 process.on('exit', () => { try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the system clears its temp folder */ } });
 
 const lib = await import('../scripts/lib.mjs');
 
-export const sh = (dir, ...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+export const sh = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 export function write(dir, name, text) { fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); fs.writeFileSync(path.join(dir, name), text); }
 export const commit = (dir, name, text) => { write(dir, name, text); sh(dir, 'add', name); sh(dir, 'commit', '-qm', 'fix: ' + path.basename(name)); };
 /** The code of the small projects in the tests, and the first lines of a test for it. */
@@ -61,6 +62,8 @@ export function passed(dir, { note, accept } = {}) {
   lib.writeJson(lib.reviewFile(dir), { at, waiting: [], reads: [{ who: 'one', tree, at }], notes: note ? [{ id: 1, text: note, at }] : [] });
   if (accept) lib.writeJson(lib.acceptFile(dir, tree), { 1: { what: lib.openPoints(dir)[0].what, words: accept } });
 }
+/** Says that this branch has a plan, and that its hand-over is done. */
+export const planned = (dir, more) => lib.writeJson(lib.gateFile(dir), { done: true, ...more });
 export function said(dir, entries) { const f = path.join(temp, 'talk' + ++count + '.jsonl'); fs.writeFileSync(f, entries.map((e) => JSON.stringify(e)).join('\n')); return f; }
 
 /** Runs a script of Sanad and gives { code, out }. */
@@ -86,3 +89,26 @@ export async function guard(command, { cwd, tool = 'Bash', transcript = '' } = {
   const { hookSpecificOutput: answer = {}, systemMessage = '' } = JSON.parse(out);
   return { kind: answer.permissionDecision ?? 'none', text: answer.permissionDecisionReason ?? systemMessage };
 }
+
+// For the tests of one commit in a pull request:
+
+export const id = (dir, name = 'HEAD') => sh(dir, 'rev-parse', name);
+export const send = (dir, ...refs) => sh(dir, 'push', '-q', 'origin', ...refs);
+export const amend = (dir, title = 'better') => sh(dir, 'commit', '-qa', '--amend', '-m', title);
+/** Puts the files as they are into one commit on this base. */
+export const oneOn = (dir, base) => { sh(dir, 'reset', '-q', '--soft', base); sh(dir, 'commit', '-qm', 'all in one'); };
+
+/** Asks the hook, and compares the answer. */
+export const hookSays = async (dir, command, kind, wanted) => {
+  const got = await guard(command, { cwd: dir });
+  assert.equal(got.kind, kind, command + '\n' + got.text);
+  assert.match(got.text, wanted);
+};
+/** The plain push of the current branch, with a passed check and a finished review. */
+export const plain = (dir, kind, wanted) => { passed(dir); return hookSays(dir, 'git push -u origin ' + sh(dir, 'branch', '--show-current'), kind, wanted); };
+/** The one push that replaces a commit: the one that this clone knows on origin, or another. */
+export const form = (dir, old, branch = sh(dir, 'branch', '--show-current')) => `git push --force-with-lease=${branch}:${old ?? id(dir, 'origin/' + branch)} origin ${branch}`;
+export const lease = (dir, kind, wanted, ...more) => { passed(dir); return hookSays(dir, form(dir, ...more), kind, wanted); };
+export const point = (dir, name) => lib.openPoints(dir).find((p) => p.id === name);
+/** The command that the guard itself names, as the words for git. */
+export const named = (how, command) => new RegExp(`git (${command} [^.,;]+)`).exec(how)[1].split(' ');

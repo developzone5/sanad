@@ -31,11 +31,11 @@ An invented example, from a library:
 1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page: the problem, the files that change, the code before and after, and examples with real values.
    - E1: the book is due on the 10th, extended on the 10th. New date: the 17th.
    - E2: the same book, extended on the 11th. Refused, because it is late.
-2. **Your go.** You read, ask, and correct. Sanad waits. Only a small task with nothing uncertain shows its plan and goes on.
+2. **Your go.** You read, ask, and correct. Sanad waits. Only a small task with nothing uncertain shows its plan and goes on. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
 3. **The build.** Sanad writes the code and the tests, the way your project does it.
 4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile a third helper starts your app with throwaway data and tries E1 and E2.
 5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved. It has a link that Sanad opened itself, a test account, and the steps: what to click and what to see.
-6. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. It never merges: you do.
+6. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
 
 ## What you need
 
@@ -389,11 +389,11 @@ Only the owner raises a size limit in `tests/limits.test.mjs`.
 1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة. فيها المشكلة، والملفات التي تتغير، والكود قبل وبعد، وأمثلة بقيم حقيقية.
    - المثال الأول: موعد الكتاب يوم 10، والتمديد يوم 10. الموعد الجديد يوم 17.
    - المثال الثاني: الكتاب نفسه، والتمديد يوم 11. يُرفض، لأنه متأخر.
-2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر. المهمة الصغيرة الواضحة وحدها تعرض خطتها ثم تكمل.
+2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر. المهمة الصغيرة الواضحة وحدها تعرض خطتها ثم تكمل. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
 3. **البناء.** يكتب سند الكود والاختبارات بطريقة مشروعك.
 4. **المراجعان.** لم يكتبا الكود. الأول يسأل: هل اكتمل العمل في كل مكان؟ والثاني يسأل: ما الذي يكسره؟ كل خطأ يُصلَح، أو يُرفض بدليل. وللمهمة الصغيرة مراجع واحد يقوم بالعملين. وفي الوقت نفسه يشغّل مساعد ثالث تطبيقك ببيانات مؤقتة، ويجرّب المثالين.
 5. **رابط التجربة.** تبدأ الصفحة الآن بما تم فعلًا: ماذا ظهر في كل مثال، وكل خطأ وكيف حُلّ. وفيها رابط فتحه سند بنفسه، وحساب تجربة، والخطوات: ماذا تضغط وماذا ترى.
-6. **الإرسال.** يسألك سند، ويذكر ماذا يذهب وإلى أين. لا يُرسل شيء إلا بموافقتك. ثم يسألك مرة أخرى قبل فتح طلب الدمج. سند لا يدمج أبدًا: الدمج لك.
+6. **الإرسال.** يسألك سند، ويذكر ماذا يذهب وإلى أين. لا يُرسل شيء إلا بموافقتك. ثم يسألك مرة أخرى قبل فتح طلب الدمج. وبعد أي تعديل لاحق يعود الطلب التزامًا واحدًا: يسألك سند، ويذكر الالتزامات التي يستبدلها والملفات التي تختلف والفروع التي ما زالت مبنية على القديم. ولا يستبدل أبدًا التزامًا وضعه شخص آخر، ولا يلغي ما دمجه الآخرون في هذه الأثناء. سند لا يدمج أبدًا: الدمج لك.
 
 ## ماذا تحتاج
 
