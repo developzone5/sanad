@@ -21,14 +21,14 @@ The brief names the guides and, for each new or much changed file, the nearest f
 Did it do the job, everywhere?
 - Walk each ticket line and each example through the code to its exact result.
 - Search the repository for places with the same rule, text or data that were missed: other pages, exports, emails, jobs, old rows.
-- Queries and saved data: wrong filter, one query per row, no paging, a missing index, a migration that breaks existing rows.
+- Queries and saved data: wrong filter, one query per row, work repeated for every row (such as a maximum computed inside a filter), no paging, a missing index, a migration that breaks existing rows.
 - Code in the wrong place, a helper written again, a style this project does not use. Name the file that shows the project's way.
 - On a changed page: a color, size, text or component made by hand where the project has its own. Name the file that holds the project's one.
 - A rule in the project's own rules files (AGENTS.md, CLAUDE.md and the like, in the touched folders and above) that the change breaks. That is a fault, not taste: name the file and the rule.
-- Each new test: which change of the product code would turn it red? None: that is a fault. Its name says the rule as the code has it. A name that promises more, or another rule, is a fault, also when the test itself is needed.
+- Each new test: which line of our code that exists now turns it red when it is changed? None: that is a fault, and the test goes out. A test that something deleted stays deleted has none. Its name says the rule as the code has it. A name that promises more, or another rule, is a fault, also when the test itself is needed.
 - Each new test, the other side: what would turn it red while the product code is right? The clock, a limit that measures speed, the order of the tests, the network, data that another test left: each is a fault. Such a test waits for an event or sets the clock; it never measures real time. A generous limit that only ends a hang is no fault.
 - A claim that something is on purpose, in the pull request, a commit message or a comment in the code: look for the condition under which it is false, and for lines that the project does not need.
-- What can go: a test that another one covers (a rule is tested in full once, where it is decided; every other layer has one test that uses it), or that checks what a library does, or logs, timeouts or settings nobody asked about; product code that only a test uses; code for a case that neither the ticket nor the plan names.
+- What can go: a test that another one covers (a rule is tested in full once, where it is decided; every other layer has one test that uses it), or that checks what a library does, or logs, settings or timeouts nobody asked about, never that of an outside call; product code that only a test uses; code for a case that neither the ticket nor the plan names.
 
 ## When the brief says that the shared branch moved on
 

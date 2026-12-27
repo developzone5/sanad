@@ -2,6 +2,7 @@
 // commands.json of Sanad's state folder: { "<folder>/": { tests, before, quick, slow, compose, ci } }, and "" is the whole project.
 // Commands with `docker compose run` get containers of their own here: no published port, data in memory, nothing shared.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -59,7 +60,7 @@ export function cannotStart({ code, ran, text = '', cwd }) {
 }
 
 /** What a command runs behind its name: a script of package.json, a target of the Makefile, or a shell script. */
-function behind(cwd, cmd) {
+export function behind(cwd, cmd) {
   const read = (name) => textOf(path.join(cwd, name)),
     [, script] = /\b(?:npm|pnpm|yarn|bun)(?: run)? ([\w:.-]+)/.exec(cmd) ?? [],
     [, target] = /\bmake\s+(?:-\S+\s+)*([\w.-]+)/.exec(cmd) ?? [];
@@ -99,7 +100,7 @@ const PUBLIC =
 /** `docker compose` with the options that name its files and its project. We set those ourselves. */
 const COMPOSE = /\bdocker[- ]compose((?:\s+(?:-f|--file|-p|--project-name)(?:\s+|=)\S+)*)/g;
 const DOCKER = JSON.parse(process.env.SANAD_DOCKER ?? '["docker"]'); // the tests put a stand-in here
-const docker = (args, opts) =>
+export const docker = (args, opts) =>
   spawnSync(DOCKER[0], [...DOCKER.slice(1), ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 1e8, ...opts });
 const linesOf = (args) => docker(args).stdout?.match(/\S+/g) ?? [];
 export const dockerRuns = () => docker(['info'], { stdio: 'ignore' }).status === 0;
@@ -134,12 +135,32 @@ export function sweep(state) {
   for (const file of fs.readdirSync(state)) if (gone(file.replace(/(?:-own)?\.(?:yml|index)$/, ''))) fs.rmSync(path.join(state, file));
 }
 
+/** The label on each container of an app: the process that ends it, and its PC. */
+export const APP = 'sanad.app';
+/** This PC in such a label. Windows and the Linux in it have one name, and do not see each other's processes. */
+export const HERE = `${os.hostname()}/${process.platform}`;
+/** Takes down the containers of an app whose process on this PC is gone. Others, and those of a living app, stay. */
+export function sweepApps() {
+  const all = linesOf(['ps', '-a', '--filter', 'label=' + APP, '--format', `{{.ID}}|{{.Names}}|{{.Image}}|{{.Label "${APP}"}}`]),
+    left = all
+      .map((line) => line.split('|'))
+      .filter(([, , , mark = '']) => {
+        const [pid, host] = mark.split('@');
+        return host === HERE && /^\d+$/.test(pid) && !alive(Number(pid));
+      }),
+    images = left.filter(([, name, image]) => image === name.toLowerCase()).map(([, , image]) => image); // built for this app
+  if (left.length) docker(['rm', '-f', '-v', ...left.map(([id]) => id)]);
+  if (images.length) docker(['image', 'rm', ...images]);
+}
+
+/** The files that `docker compose` finds by itself, in its order. */
+export const COMPOSE_NAMES = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'];
 /** The compose files of the command, else those that `docker compose` finds by itself. */
 function composeFiles(top, cwd, options) {
   const named = [...options.matchAll(/(?:-f|--file)(?:\s+|=)(\S+)/g)].map((m) => path.resolve(cwd, m[1]));
   if (named.length) return named;
   for (let dir = cwd; ; dir = path.dirname(dir)) {
-    const base = ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml'].find((f) => fs.existsSync(path.join(dir, f)));
+    const base = COMPOSE_NAMES.find((f) => fs.existsSync(path.join(dir, f)));
     if (base) {
       const more = path.join(dir, base.replace(/(\.ya?ml)$/, '.override$1')),
         tracked = git(top, ['ls-files', '--', more]).trim();
@@ -351,11 +372,11 @@ async function serve(how) {
   return { env: set.env, failed: old && set.again(), done() {} };
 }
 
-/** The jobs of one part for `runPlan`: its tests on the chosen files, and its quick checks, side by side. */
-export function jobsOf(top, folder, part, tests) {
+/** The jobs of one part for `runPlan`: its tests on the groups of chosen files, one after the other, and beside them its quick checks. */
+export function jobsOf(top, folder, part, groups) {
   const cwd = path.resolve(top, folder),
-    rel = tests.map((f) => q(path.posix.relative(folder || '.', f)));
-  const filled = (cmd) => cmd.replaceAll('{files}', rel.join(' '));
+    tests = groups.flat(),
+    rel = (files) => files.map((f) => q(path.posix.relative(folder || '.', f))).join(' ');
   const own = (cmd) => {
     let mine = cmd.replace(COMPOSE, 'docker compose');
     while (PUBLIC.test(mine)) mine = mine.replace(PUBLIC, '$1');
@@ -373,10 +394,13 @@ export function jobsOf(top, folder, part, tests) {
       }
       return set;
     })());
-  const job = (kind, cmd, i = 0) => [
-    { kind, name: `${kind} ${folder || '.'}${i ? ' ' + (i + 1) : ''}`, cmd: filled(cmd), run: own(filled(cmd)), cwd, folder, ready },
-  ];
-  const lanes = (part.quick ?? []).map((cmd, i) => job('quick', cmd, i));
-  if (part.tests && (tests.length || !part.tests.includes('{files}'))) lanes.unshift(job('test', part.tests));
+  const job = (kind, cmd, i = 0, files = []) => {
+    const filled = cmd.replaceAll('{files}', rel(files));
+    return { kind, name: `${kind} ${folder || '.'}${i ? ' ' + (i + 1) : ''}`, cmd: filled, run: own(filled), cwd, folder, ready, files };
+  };
+  const lanes = (part.quick ?? []).map((cmd, i) => [job('quick', cmd, i)]);
+  if (part.tests && !part.tests.includes('{files}')) lanes.unshift([job('test', part.tests, 0, tests)]);
+  else if (part.tests && tests.length)
+    lanes.unshift(groups.filter((files) => files.length).map((files, i) => job('test', part.tests, i, files)));
   return lanes;
 }

@@ -40,9 +40,11 @@ export const branchOf = (cwd) => tryGit(cwd, ['symbolic-ref', '-q', '--short', '
 export const treeOf = (cwd, commit = 'HEAD') => git(cwd, ['rev-parse', commit + '^{tree}']).trim();
 /** The names of branches that a team shares. */
 export const SHARED = /^(?:main|master|staging|develop|dev|prod|production|release(?:[/_-].*)?)$/i;
-/** Is it one of them, or the branch that this project opens with? */
-export const isShared = (cwd, branch) =>
-  SHARED.test(branch) || tryGit(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']) === 'refs/remotes/origin/' + branch;
+/** Asks once which branch this project opens with. Then it says of any branch whether it is that one, or has such a name. */
+export function sharedIn(cwd) {
+  const first = tryGit(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
+  return (branch) => SHARED.test(branch) || first === 'refs/remotes/origin/' + branch;
+}
 /** Those of these commits that this clone has. */
 export const inClone = (cwd, commits) =>
   [...git(cwd, ['cat-file', '--batch-check'], { input: commits.join('\n') + '\n' }).matchAll(/^(\w+) (?:commit|tag) \d+$/gm)].map(
@@ -50,6 +52,8 @@ export const inClone = (cwd, commits) =>
   );
 /** For `--stdin` of git: what these commits hold and none of the others does, as far as this clone knows the others. */
 export const onlyIn = (cwd, commits, others) => [...commits, ...inClone(cwd, others).map((id) => '^' + id)].join('\n') + '\n';
+/** The files of a page or a server in JavaScript or TypeScript. */
+export const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 /** The lines that git gives. */
 export const linesOf = (cwd, args, opts) => git(cwd, args, opts).split('\n').filter(Boolean);
 /** The files that differ between two commits or trees. */
@@ -82,6 +86,15 @@ export function baseOf(cwd, commit = 'HEAD') {
   return best;
 }
 
+/** The branch that a pull request of HEAD goes into: a lower branch of the developer or a colleague when it stands on one, else the shared one. */
+export function intoOf(cwd) {
+  if (process.env.SANAD_BASE) return baseOf(cwd).into ?? baseOf(cwd).name;
+  const { known, bases, isThere } = onOrigin(cwd),
+    isShared = sharedIn(cwd),
+    names = [...known].filter(([name, commit]) => bases.includes(commit) && isThere(name)).map(([name]) => name);
+  return !names.length || names.some(isShared) ? baseOf(cwd).name : names[0];
+}
+
 const commonDirs = new Map(); // it is asked often, and it never moves while a tool runs
 /** Sanad's own folder for this repository, inside Claude's folder and never inside the project. */
 export function stateDir(cwd) {
@@ -102,10 +115,56 @@ export function writeJson(file, value) {
 }
 /** What app.mjs says about the app of this folder: its commit, its failure, its addresses, the settings for the tests. */
 export const appFile = (cwd) => path.join(stateDir(cwd), `app-${path.basename(topOf(cwd))}.json`);
-export const appOf = (cwd) => {
-  const app = readJson(appFile(cwd));
+export const running = (file) => {
+  const app = readJson(file);
   return app && !app.ending && alive(app.pid) ? app : null;
 };
+export const appOf = (cwd) => running(appFile(cwd));
+/**
+ * Test data as a list of { service, name, place, text }; `place` stands for where its file lies. `project`: what every task needs.
+ * `branch`: what this one needs. Else what the app of this folder has.
+ */
+export const dataFile = (cwd, whose) =>
+  ({ project: path.join(stateDir(cwd), 'data.json'), branch: reviewFile(cwd).replace(/\.json$/, '-data.json') })[whose] ??
+  path.join(stateDir(cwd), `data-${path.basename(topOf(cwd))}.json`);
+const isSame = (it) => (one) => one.service === it.service && one.name === it.name;
+/** Keeps data that a database took. The same file again takes its old place. */
+export function keepData(file, it) {
+  const kept = readJson(file) ?? [],
+    old = kept.findIndex(isSame(it));
+  kept.splice(old < 0 ? kept.length : old, 1, it);
+  writeJson(file, kept);
+}
+const bothLists = (cwd) => ['project', 'branch'].map((whose) => readJson(dataFile(cwd, whose)) ?? []);
+/** Keeps it for this branch, or for every task of the project. */
+export function keepForLater(cwd, it, always) {
+  if (!always) return keepData(dataFile(cwd, 'branch'), it);
+  const [, branch] = bothLists(cwd);
+  if (branch.some(isSame(it)))
+    writeJson(
+      dataFile(cwd, 'branch'),
+      branch.filter((one) => !isSame(it)(one)),
+    );
+  keepData(dataFile(cwd, 'project'), it);
+}
+/** The data that comes back when the app starts: what every task needs, then that of this branch. Its own version of a file goes first. */
+export function allData(cwd) {
+  const [project, branch] = bothLists(cwd);
+  return [...project.map((it) => branch.find(isSame(it)) ?? it), ...branch.filter((it) => !project.some(isSame(it)))];
+}
+/** Is other data kept under this name, from a file in another place? */
+export const isTaken = (cwd, it) =>
+  bothLists(cwd)
+    .flat()
+    .some((one) => isSame(it)(one) && one.place !== it.place && one.text !== it.text);
+/** Whether the second PC answered last, and when. */
+export const secondFile = (cwd) => path.join(path.dirname(stateDir(cwd)), 'second-pc.json');
+/** Is a second PC set, and not known to be off? What was seen more than 30 minutes ago says nothing any more. */
+export function hasSecondPc(cwd) {
+  const last = readJson(secondFile(cwd)),
+    isOff = last?.off && Date.now() - last.at < 30 * 60_000;
+  return !isOff && !!tryGit(cwd, ['config', '--get-all', 'sanad.remoteHost']);
+}
 export const checkFile = (cwd, tree) => path.join(stateDir(cwd), `check-${tree}.json`);
 /** The newest code of this branch that passed its check: its tree, or ''. */
 export function lastPassed(cwd, base) {
@@ -121,11 +180,16 @@ export const openedFile = (cwd) => path.join(stateDir(cwd), `opened-${path.basen
 /** An address of this PC as `port 3000/path`: only what was opened is given as a link. */
 export const noLink = (text) => text.replace(/https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)/g, 'port $1');
 
-/** The newest commits of these branches that this commit holds. There is more than one only when none of them holds the others. */
-const basesOf = (cwd, commit, others) =>
-  tryGit(cwd, ['merge-base', '--all', commit, ...others])
-    .split('\n')
-    .filter(Boolean);
+/**
+ * The newest commits of these branches that this commit holds. There is more than one only when none of them holds the others.
+ * The names go in by `--stdin`: a command with many hundred of them is too long for Windows.
+ */
+function basesOf(cwd, commit, others) {
+  const lines = attempt(() => linesOf(cwd, ['rev-list', '--boundary', '--stdin'], { input: onlyIn(cwd, [commit], others) }), []);
+  if (!lines.length) return others.length ? [git(cwd, ['rev-parse', commit]).trim()] : []; // one of them holds it
+  const edge = lines.filter((line) => line[0] === '-').map((line) => line.slice(1));
+  return edge.length < 2 ? edge : linesOf(cwd, ['merge-base', '--independent', ...edge]);
+}
 
 /** Of these commits, those that hold at least one of the others. */
 export function holding(cwd, commits, others) {
@@ -142,21 +206,39 @@ export function holding(cwd, commits, others) {
 /**
  * How commits came to this branch of origin, as this clone saw it: for each commit the step of git's log that brought it. A push from
  * here stands there as `update by push`, a fetch as something else. None when the log does not know, as in a new clone.
+ * `outside`: commits that hold none of these, so git need not look below them.
  */
-function arrivals(cwd, branch, commits) {
+function arrivals(cwd, branch, commits, outside) {
+  const came = new Map();
+  if (!commits.length) return came;
   const log = tryGit(cwd, ['rev-parse', '--git-path', 'logs/refs/remotes/origin/' + branch]),
     steps = textOf(path.resolve(cwd, log)).split('\n').filter(Boolean),
-    came = new Map();
+    wereAt = steps.map((step) => step.slice(0, step.indexOf(' '))), // what the branch was until each step, or only zeros
+    known = new Set(steps.length ? inClone(cwd, wereAt) : []),
+    parents = parentsOf(cwd, [...known, ...commits.map((c) => c.id)], outside);
   let left = commits.map((c) => c.id);
   for (let at = steps.length - 1; at >= 0 && left.length; at--) {
-    const before = steps[at].slice(0, steps[at].indexOf(' ')), // what the branch was until this step, or only zeros
-      isFirst = /^0+$/.test(before);
-    if (!isFirst && !inClone(cwd, [before]).length) break;
-    const fresh = new Set(isFirst ? left : linesOf(cwd, ['rev-list', '--stdin'], { input: onlyIn(cwd, left, [before]) }));
-    for (const id of left) if (fresh.has(id)) came.set(id, { at, byPush: steps[at].endsWith('\tupdate by push') });
-    left = left.filter((id) => !fresh.has(id));
+    const isFirst = /^0+$/.test(wereAt[at]);
+    if (!isFirst && !known.has(wereAt[at])) break;
+    const old = isFirst ? new Set() : heldBy(parents, wereAt[at]);
+    for (const id of left) if (!old.has(id)) came.set(id, { at, byPush: steps[at].endsWith('\tupdate by push') });
+    left = left.filter((id) => old.has(id));
   }
   return came;
+}
+/** The parents of each commit that these hold and the others do not. Asked once, and then followed here: git is one process, not one for each. */
+const parentsOf = (cwd, commits, others) =>
+  new Map(
+    linesOf(cwd, ['rev-list', '--parents', '--stdin'], { input: onlyIn(cwd, commits, others) }).map((line) => {
+      const [id, ...parents] = line.split(' ');
+      return [id, parents];
+    }),
+  );
+/** This commit and all that it holds, as far as the map knows them. */
+function heldBy(parents, commit) {
+  const found = new Set([commit]);
+  for (const id of found) for (const parent of parents.get(id) ?? []) found.add(parent);
+  return found;
 }
 
 /** The log of a branch in this clone, the newest step first: the commit, and what git says about the step. */
@@ -165,6 +247,29 @@ const stepsOf = (cwd, branch) =>
     .split('\n')
     .filter(Boolean)
     .map((line) => line.split('\0'));
+/** Where these branches of origin once were, as this clone saw it: for each name its commits, the newest first. */
+function onceAt(cwd, names) {
+  const were = new Map(names.map((name) => [name, []])),
+    input = names.map((name) => `refs/remotes/origin/${name}\n`).join('');
+  for (const line of names.length ? attempt(() => linesOf(cwd, ['log', '-g', '--format=%gD%x00%H', '--stdin'], { input }), []) : []) {
+    const [step, commit] = line.split('\0');
+    were.get(step.replace(/^refs\/remotes\/origin\/|@\{[^}]*\}$/g, ''))?.push(commit);
+  }
+  return were;
+}
+/** Those of these pairs [base, commit] where the base has all the work of the commit already, as `<base> <commit>`. */
+function taken(cwd, pairs) {
+  if (!pairs.length) return new Set();
+  const bases = [...new Set(pairs.map(([base]) => base))],
+    trees = linesOf(cwd, ['cat-file', '--batch-check=%(objectname)'], { input: bases.map((base) => base + '^{tree}\n').join('') }),
+    treeIn = new Map(bases.map((base, i) => [base, trees[i]])),
+    merge = ['merge-tree', '--stdin', '--name-only', '--no-messages', '--allow-unrelated-histories'],
+    all = tryGit(cwd, merge, { input: pairs.map((pair) => pair.join(' ') + '\n').join('') }).match(/[^\0]+(?:\0[^\0]+)*/g) ?? [],
+    joined = all.map((one) => one.split('\0')[1]),
+    // Git before 2.40 takes one pair at a time.
+    treeOfBoth = (pair, i) => (joined.length === pairs.length ? joined[i] : tryGit(cwd, ['merge-tree', '--write-tree', ...pair]));
+  return new Set(pairs.filter((pair, i) => treeOfBoth(pair, i) === treeIn.get(pair[0])).map((pair) => pair.join(' ')));
+}
 
 /**
  * The branches of origin that hold commits of this one and are still no base for it. `above`: built on what this branch has on origin.
@@ -177,20 +282,28 @@ function around(cwd, { there, now, team, shared }) {
     rest = now.filter((n) => !team.includes(n)),
     tips = rest.map(([, commit]) => commit);
   if (!ids.length || !rest.length) return { above, merged };
-  const holders = new Set(holding(cwd, tips, ids));
-  for (const [name, commit] of rest) {
-    if (!holders.has(commit)) continue;
-    // By its first parents: a branch that merged this one is not built on it. One that this branch holds, or that once was exactly where this
-    // one is on origin, is the lower one.
-    const own = linesOf(cwd, ['rev-list', '--first-parent', '--stdin'], { input: onlyIn(cwd, [commit], shared) }),
-      was = tryGit(cwd, ['log', '-g', '--format=%H', 'refs/remotes/origin/' + name]).split('\n');
-    if (own.includes(there) && !ids.includes(commit) && !was.includes(there)) above.add(name);
-    else {
-      const has = ([, base]) => tryGit(cwd, ['merge-tree', '--write-tree', base, commit]) === treeOf(cwd, base),
-        into = team.filter(has).map(([shared]) => shared),
-        nearest = into.length ? baseOf(cwd).name : '';
-      if (into.length) merged.set(name, into.includes(nearest) ? nearest : into[0]);
-    }
+  const holders = new Set(holding(cwd, tips, ids)),
+    near = rest.filter(([, commit]) => holders.has(commit)),
+    parents = parentsOf(cwd, near.length ? near.map(([, commit]) => commit) : ids, shared);
+  // By its first parents: a branch that merged this one is not built on it. One that this branch holds, or that once was exactly where this
+  // one is on origin, is the lower one.
+  const isBuiltOn = (commit) => {
+    let at = commit;
+    while (at && at !== there) at = parents.get(at)?.[0];
+    return !!at;
+  };
+  const maybe = near.filter(([, commit]) => parents.has(there) && isBuiltOn(commit) && !ids.includes(commit)).map(([name]) => name),
+    were = onceAt(cwd, maybe);
+  for (const name of maybe) if (!were.get(name).includes(there)) above.add(name);
+  const lower = near.filter(([name]) => !above.has(name)),
+    has = taken(
+      cwd,
+      lower.flatMap(([, commit]) => shared.map((base) => [base, commit])),
+    ),
+    nearest = has.size ? baseOf(cwd).name : '';
+  for (const [name, commit] of lower) {
+    const into = team.filter(([, base]) => has.has(`${base} ${commit}`)).map(([shared]) => shared);
+    if (into.length) merged.set(name, into.includes(nearest) ? nearest : into[0]);
   }
   return { above, merged };
 }
@@ -210,10 +323,11 @@ export function onOrigin(cwd, heads) {
     now = [...known].filter(([name]) => isThere(name)),
     // What somebody else put on this branch is never rewritten, wherever else it is too: the change goes on top. Only what a shared branch
     // holds is left out. A commit of somebody else that came there by a push from here may be replaced from here.
-    team = now.filter(([name]) => isShared(cwd, name)),
+    isShared = sharedIn(cwd),
+    team = now.filter(([name]) => isShared(name)),
     shared = team.map(([, commit]) => commit),
     strange = there === undefined ? [] : commitsOnlyIn(cwd, [there], shared).filter((c) => !c.mine),
-    came = arrivals(cwd, branch, strange),
+    came = arrivals(cwd, branch, strange, shared),
     theirs = strange.filter((c) => !came.get(c.id)?.byPush);
   const { above, merged } = around(cwd, { there, now, team, shared }),
     others = now.filter(([name]) => !above.has(name) && !merged.has(name)).map(([, commit]) => commit);
@@ -231,9 +345,12 @@ function notOne(cwd, { branch, known, there, isThere, others, theirs, above, mer
     titles = `The newest first: ${ours.map((c) => c.title).join('; ')}`,
     what = `${ours.length} commits instead of one`;
   // Was the lower branch rewritten or merged? Then its old commit is one of ours. It is one of the newest branches, so 30 are enough.
-  const forks = new Map();
-  for (const name of [...known.keys()].filter((n) => !above.has(n)).slice(0, 30))
-    forks.set(tryGit(cwd, ['merge-base', '--fork-point', 'refs/remotes/origin/' + name, 'HEAD']), name);
+  const forks = new Map(),
+    newest = [...known.keys()].filter((n) => !above.has(n)).slice(0, 30);
+  // Git looks for the fork only where one of ours once was.
+  for (const [name, were] of onceAt(cwd, newest))
+    if (ours.some((c) => c.id === known.get(name) || were.includes(c.id)))
+      forks.set(tryGit(cwd, ['merge-base', '--fork-point', 'refs/remotes/origin/' + name, 'HEAD']), name);
   const old = ours.slice(1).find((c) => forks.has(c.id));
   if (!old) {
     // The branch below is gone here too, as after a fetch that prunes. Then the log of this branch still says on which commit it was put.
@@ -270,7 +387,7 @@ export function shownIn(cwd, base, commit, heads) {
   if (theirs.length) {
     // The developer's own commits below those of somebody else stay there. Each push brings one: what came with it is not of this branch.
     const own = shown.filter((c) => !theirs.some((t) => t.id === c.id)),
-      came = arrivals(cwd, branch, own),
+      came = arrivals(cwd, branch, own, [commit]),
       stepOf = (c) => came.get(c.id)?.at;
     extra = own.filter((c, i) => stepOf(c) !== undefined && own.slice(0, i).some((newer) => stepOf(newer) === stepOf(c)));
   }
@@ -337,8 +454,23 @@ const versionsOf = (lines) => lines.map((l) => l.replace(/^:\S+ \S+ \S+ (\S+) \S
 const changes = (cwd, from, to) => versionsOf(linesOf(cwd, ['diff', ...RAW, from, to]));
 /** Every version of a file that this commit went through since the others. */
 const versions = (cwd, commit, others) => versionsOf(linesOf(cwd, ['log', '-m', '--format=', ...RAW, commit, '--not', ...others]));
-/** A file as it is in a commit, or '' when it is not there. */
-const textIn = (cwd, commit, file) => attempt(() => git(cwd, ['show', `${commit}:${file}`]), '');
+/** Files as they are in commits, each named as `<commit>:<file>`: a question for its text, '' when it is not there. One git reads them all. */
+function textsIn(cwd, names) {
+  const texts = new Map(),
+    wanted = [...new Set(names)].filter((name) => !name.includes('\n')),
+    input = wanted.map((name) => name + '\n').join(''),
+    // The sizes are in bytes, so the output is cut before it becomes text.
+    out = wanted.length ? spawnSync('git', ['cat-file', '--batch'], { cwd, input, windowsHide: true, maxBuffer: 1e9 }).stdout : null;
+  for (let at = 0, i = 0; out && i < wanted.length && at < out.length; i++) {
+    const end = out.indexOf(10, at),
+      [, size] = /^[0-9a-f]+ blob (\d+)$/.exec(out.subarray(at, end).toString()) ?? [];
+    at = end + 1;
+    if (size === undefined) continue; // it is not there
+    texts.set(wanted[i], out.subarray(at, at + Number(size)).toString());
+    at += Number(size) + 1;
+  }
+  return (commit, file) => texts.get(`${commit}:${file}`) ?? '';
+}
 /** The files that got another name from one commit to another, by their old name. */
 const renamed = (cwd, from, to) =>
   new Map(
@@ -348,11 +480,11 @@ const renamed = (cwd, from, to) =>
     }),
   );
 /** Does a file with a conflict lack more of the base than the lines in conflict? Those were chosen by hand in a merge. */
-function lacksMore(cwd, { held, base, file, name }) {
+function lacksMore(cwd, textIn, { held, base, file, name }) {
   const place = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-merge-')),
-    now = textIn(cwd, 'HEAD', name);
+    now = textIn('HEAD', name);
   try {
-    const files = [now, textIn(cwd, held, file), textIn(cwd, base, file)].map((content, i) => {
+    const files = [now, textIn(held, file), textIn(base, file)].map((content, i) => {
       fs.writeFileSync(path.join(place, String(i)), content);
       return path.join(place, String(i));
     });
@@ -375,14 +507,13 @@ function distance(a, b) {
  * Was a file with a conflict only put on the base? Not when each line that others brought is here and each that they took out is gone. Else
  * the file tells where it comes from: it is as near to what it was `before` the step as to the base, or nearer.
  */
-function onlyPut(cwd, { before, held, base, file, name }) {
-  const wasName = renamed(cwd, held, before).get(file) ?? file,
-    [old, theirs, was, now] = [
+function onlyPut(cwd, textIn, { before, held, base, file, name, wasName }) {
+  const [old, theirs, was, now] = [
       [held, file],
       [base, file],
       [before, wasName],
       ['HEAD', name],
-    ].map((it) => textIn(cwd, ...it)),
+    ].map((it) => textIn(...it)),
     [oldLines, theirLines, nowLines] = [old, theirs, now].map((text) => new Set(text.split('\n'))),
     brought = [...theirLines].filter((l) => !oldLines.has(l)),
     out = [...oldLines].filter((l) => !theirLines.has(l));
@@ -420,13 +551,22 @@ function undone(cwd, { before, joined, held, base, newest }) {
       .filter(Boolean),
     missing = tree ? differing(cwd, tree, 'HEAD').filter((name) => !conflicts.includes(name)) : [],
     unclear = (tree ? conflicts : [...theirs.keys()]).filter(canBe),
+    wasNames = unclear.length ? renamed(cwd, held, before) : new Map(),
+    places = unclear.map((name) => {
+      const file = theirs.get(name)?.file ?? name;
+      return { before, held, base, file, name, wasName: wasNames.get(file) ?? file };
+    }),
+    textIn = textsIn(
+      cwd,
+      places.flatMap((it) => ['HEAD:' + it.name, `${held}:${it.file}`, `${base}:${it.file}`, `${before}:${it.wasName}`]),
+    ),
     // In a folder that has another name here, git calls the new file of others a conflict.
-    isAbsent = (name) => !theirs.has(name) && !textIn(cwd, 'HEAD', name),
+    isAbsent = (name) => !theirs.has(name) && !textIn('HEAD', name),
     lacks = joined ? lacksMore : onlyPut;
   const found = [
     ...missing.filter(canBe),
     ...unclear.filter(isAbsent),
-    ...unclear.filter((name) => theirs.has(name) && lacks(cwd, { before, held, base, file: theirs.get(name).file, name })),
+    ...places.filter((it) => theirs.has(it.name) && lacks(cwd, textIn, it)).map((it) => it.name),
   ];
   return [...new Set(found.map((name) => theirs.get(name)?.file ?? name))].sort();
 }
@@ -497,7 +637,13 @@ export const win = process.platform === 'win32';
 /** One word of a shell command. */
 export const q = (s) => (/^[\w./:@=+-]+$/.test(s) ? s : win ? `"${s}"` : `'${s.replace(/'/g, "'\\''")}'`);
 export const sleep = (ms) => new Promise((go) => setTimeout(go, ms));
-export const alive = (pid) => attempt(() => process.kill(pid, 0), false);
+export const alive = (pid) => {
+  try {
+    return process.kill(pid, 0);
+  } catch (e) {
+    return e.code === 'EPERM'; // it is there, and another user started it
+  }
+};
 /** Stops a program that Sanad started, with its children. */
 export const killTree = (pid) =>
   win ? spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }) : process.kill(-pid, 'SIGKILL');

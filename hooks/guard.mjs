@@ -146,6 +146,7 @@ const native = (p) =>
   (process.platform === 'win32' ? p.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:/') : p).replace(/^~(?=[/\\]|$)/, os.homedir());
 
 let lib,
+  time,
   secrets,
   shell,
   dir = here; // dir: the folder the command stands in; '' when nobody knows
@@ -153,6 +154,92 @@ const staged = []; // the files that `git add` names earlier in the same command
 let stagedUnread = false, // it named them in a way that cannot be read here
   written = '', // the words of earlier programs in the same command: they may write a file that the commit takes
   brought = false; // the command itself brings older work into the folder first, so it is not there to copy yet
+
+// Builds, tests and type checks. With a second PC they run there, never on the developer's own PC:
+
+const HELP = /^(?:--?help|-h|--version)$/,
+  VERSION = /^(?:tsc|vue-tsc|vitest|jest|mvnw?|gradlew?)$/, // to the others -v says how much they print
+  /** The programs that only do this, and those that do it with one of these words first. */
+  HEAVY =
+    /^(?:vitest|jest|mocha|ava|karma|cypress|tsc|vue-tsc|webpack|pytest|py\.test|mypy|pyright|tox|nox|rspec|phpunit|pest|ctest|msbuild|xcodebuild)$/,
+  HEAVY_WITH = {
+    dotnet: /^(?:build|test|publish|pack|msbuild|vstest)$/,
+    playwright: /^test$/,
+    next: /^build$/,
+    vite: /^build$/,
+    ng: /^(?:build|test)$/,
+    nuxt: /^(?:build|typecheck|generate)$/,
+    astro: /^(?:build|check)$/,
+    deno: /^(?:test|check|compile)$/,
+    bun: /^(?:test|build)$/,
+    go: /^(?:build|test)$/,
+    cargo: /^(?:build|b|test|t|check|c|nextest)$/,
+    swift: /^(?:build|test)$/,
+    flutter: /^(?:build|test)$/,
+    dart: /^(?:test|compile)$/,
+    mix: /^(?:test|compile)$/,
+    rails: /^test$/,
+    artisan: /^test$/,
+    'manage.py': /^test$/,
+  },
+  TASK = /^(?:test|t|build|e2e|typecheck|type-check|types|check-types)(?::.*)?$/; // the name of a script or a task
+let isLight = false; // what is read now runs on the second PC, or only starts the app or an install
+
+/** Does this command build, test or check types itself? What stands behind a script is read later, command by command. */
+function isHeavy(program, args) {
+  const words = args.filter((a) => !a.startsWith('-')),
+    [first = ''] = words;
+  if (
+    args.some((a) => HELP.test(a)) ||
+    (args.length === 1 && (/^(?:version|help)$/.test(first) || (/^-v$/i.test(args[0]) && VERSION.test(program))))
+  )
+    return false;
+  if (HEAVY.test(program) || HEAVY_WITH[program]?.test(first)) return true;
+  if (program === 'node') return args.includes('--test');
+  if (/^(?:python[\d.]*|py|php|bundle|pipenv|hatch)$/.test(program)) {
+    const at = args.findIndex((a) => !/^(?:-m|exec|run)$/.test(a));
+    return /^(?:-m|exec|run)$/.test(args[0]) || /^(?:manage\.py|artisan)$/.test(nameOf(first))
+      ? args[at] === 'unittest' || (at >= 0 && isHeavy(nameOf(args[at]), args.slice(at + 1)))
+      : false;
+  }
+  if (/^(?:mvnw?|gradlew?)$/.test(program))
+    return words.some((w) => /(?:^|:)(?:test|verify|build|package|install|check|compile\w*|assemble\w*)$/.test(w));
+  if (/^(?:turbo|nx|lerna)$/.test(program)) return words.some((w) => TASK.test(w.split(':').at(-1)) || TASK.test(w));
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(program)) {
+    const at = args.findIndex(
+      (a, i) =>
+        !a.startsWith('-') &&
+        !/^(?:run|run-script|exec|dlx|x)$/.test(a) &&
+        !/^(?:--prefix|--dir|--cwd|-C|-w|--workspace|-F|--filter)$/.test(args[i - 1]),
+    );
+    return at >= 0 && (TASK.test(args[at]) || isHeavy(nameOf(args[at]), args.slice(at + 1)));
+  }
+  if (program === 'cmake') return args.includes('--build');
+  if (/^(?:docker|podman|docker-compose)$/.test(program)) {
+    if (first === 'build' || (first === 'buildx' && words[1] === 'build')) return true;
+    if (first !== 'compose' && program !== 'docker-compose') return false;
+    const at = args.findIndex((a) => /^(?:build|run|exec|up)$/.test(a)),
+      rest = args.slice(at + 1);
+    if (at < 0 || args[at] === 'build' || (args[at] === 'up' && rest.includes('--build'))) return at >= 0;
+    // The command after the service. Which word is the service, nobody needs to know.
+    return args[at] !== 'up' && rest.some((a, i) => isHeavy(nameOf(a), rest.slice(i + 1)) || (/\s/.test(a) && isHeavyText(a)));
+  }
+  return false;
+}
+const isHeavyText = (text) => {
+  const { parts } = shell.readCommand(text, false);
+  return parts.some(({ words }) => words.length && isHeavy(nameOf(words[0]), words.slice(1)));
+};
+function refuseHeavy(program, args) {
+  if (isLight || !isHeavy(program, args)) return;
+  const at = dir || here;
+  if (!lib.tryGit(at, ['rev-parse', '--show-toplevel']) || !lib.hasSecondPc(at)) return;
+  const tool = (name) => `node "${lib.ROOT}/scripts/${name}.mjs"`,
+    text = [program, ...args].join(' ');
+  deny(
+    `\`${text.slice(0, 120)}\` builds, tests or checks types on the developer's own PC, and the second PC is there for it. Commit, then run the tests with ${tool('check')} --only <test file>, or any command with ${tool('remote')} run "<command>". Formatters and linters stay allowed here.`,
+  );
+}
 
 /** Judges every single command of a text. In a script only what it starts is followed; its own words were searched before. */
 function judgeAll(text, powershell, inScript = false, from = dir) {
@@ -226,11 +313,15 @@ function judge(part, inScript = false) {
   written += [' ', ...args, part.body].join(' ');
   brought ||= /^(?:mv|mi|move|move-item)$/.test(program);
   if (TEXT_ONLY.test(program)) return;
+  refuseHeavy(program, args);
   const tool = program === 'node' ? native(args[0] ?? '').replace(/\\/g, '/') : '';
   if (tool === lib.ROOT + '/scripts/review.mjs') return; // it only keeps texts
   if (tool === lib.ROOT + '/scripts/remote.mjs') {
     if (args[1] === 'app') judgeScripts('node', ['node', lib.stateDir(dir || here) + '/start.mjs']);
+    const before = isLight;
+    isLight = true;
     judgeAll(args.at(-1), false, inScript); // a command of its own, for the second PC or for this one
+    isLight = before;
   }
   const text = [program, ...args, part.body].join(' '),
     runs = SHELLS.test(program) || WRAPPERS.test(program);
@@ -283,7 +374,12 @@ function judgeScripts(program, words) {
       const scripts = lib.readJson(path.join(folder, 'package.json'))?.scripts ?? {};
       for (const w of args)
         for (const name of ['pre' + w, w, 'post' + w])
-          if (Object.hasOwn(scripts, name)) look(String(scripts[name]), 'npm run ' + name, folder);
+          if (Object.hasOwn(scripts, name)) {
+            const before = isLight;
+            isLight ||= /^(?:start|dev|serve|preview|(?:pre|post)?(?:install|ci|add|prepare))(?::.*)?$/.test(name);
+            look(String(scripts[name]), 'npm run ' + name, folder);
+            isLight = before;
+          }
     }
   }
   if (/^(?:g?make|just)$/.test(program)) {
@@ -492,9 +588,12 @@ function judgeText(args, odd, where) {
   let files = '';
   const form = `The text of ${where} cannot be read. Write it to a file: --body-file <file>`;
   args.forEach((a, i) => {
-    const file = /^(?:-F|--body-file|--input)$/.test(a) ? args[i + 1] : /^(?:--body-file=|body=@)(.+)/.exec(a)?.[1];
+    // A short flag may stand behind others, and its value may be joined to it: -Fbad.md, -wFbad.md, -F=bad.md
+    const [short, joined] = /^-[acdefrw]*F=?([^]*)$/.exec(a) ?? [],
+      next = short ? !joined : /^(?:--body-file|--input)$/.test(a),
+      file = next ? args[i + 1] : (joined?.replace(/^body=@/, '') ?? /^(?:--(?:body-file|input)=|body=@)(.+)/.exec(a)?.[1]);
     if (!file) return;
-    if (file === '-' || odd[i + 1]) deny(form);
+    if (file === '-' || odd[next ? i + 1 : i]) deny(form);
     try {
       files += fs.readFileSync(path.resolve(dir || here, native(file)), 'utf8') + '\n';
     } catch {
@@ -515,26 +614,18 @@ function judgeText(args, odd, where) {
 const run = (...args) => lib.git(here, args, left());
 
 /** The developer's own typed messages after a time, without what they pasted. */
-function typedAfter(time) {
-  const out = [];
-  for (const line of lib.textOf(input.transcript_path).split('\n')) {
-    const e = lib.parse(line);
-    if (!e) continue;
-    const waited = e.type === 'attachment' && e.attachment?.type === 'queued_command' ? e.attachment : null; // typed while Claude worked
-    if (
-      waited
-        ? waited.origin?.kind !== 'human'
-        : e.type !== 'user' || e.isMeta || e.isSidechain || e.isCompactSummary || e.toolUseResult || (e.origin && e.origin.kind !== 'human')
-    )
-      continue;
-    const content = waited ? waited.prompt : e.message?.content;
-    const texts = Array.isArray(content) ? content.filter((b) => b.type === 'text').map((b) => b.text) : [content ?? ''],
-      text = texts.join('\n');
-    if (Date.parse(e.timestamp) >= time)
-      out.push(text.replace(/<(system-reminder|pasted_content|task-notification|agent-message)\b[^]*?(?:<\/\1>|$)/g, ' '));
-  }
-  return out;
-}
+const typedAfter = (since) =>
+  time
+    .typedIn(input.transcript_path)
+    .filter(({ at }) => at >= since)
+    .map(({ text }) => text);
+/** Did the developer write anything after this time? A command of Claude Code and a stop are no answer. */
+const hasAnswered = (since) =>
+  typedAfter(since).some((text) =>
+    /[\p{L}\p{N}\p{Emoji}]/u.test(
+      text.replace(/<((?:local-)?command-[\w-]+|bash-[\w-]+)>[^]*?(?:<\/\1>|$)|\[Request interrupted[^\]]*\]/g, ''),
+    ),
+  );
 
 /** Refuses while HEAD needs something. Else it gives the last line of the question. */
 function evidence(missing, refs) {
@@ -548,6 +639,12 @@ function evidence(missing, refs) {
     if (a?.what === p.what && typedAfter(p.since).some(typed)) open.push(`${p.what} (you wrote: "${a.words}")`);
     else missing.push(`${p.what}. Do: ${p.how}`);
   }
+  // At the end of a turn the developer sees the whole hand-over, before a question only its first line.
+  const handedOver = lib.readJson(lib.gateFile(here))?.at;
+  if (handedOver && !hasAnswered(handedOver))
+    missing.push(
+      'the developer has written nothing since the hand-over. Do: end your turn with the last message that `review done` printed, and wait for their word',
+    );
   if (missing.length) deny('Not yet:\n' + missing.map((m, i) => `${i + 1}. ${m}`).join('\n'));
   return `${open.length ? 'Still open: ' + open.join('; ') + '.' : 'The check passed and no Blocker or Bug is open.'} ${lib.unreadChange(here)}`;
 }
@@ -584,12 +681,16 @@ function replacedBy(branch, there, refs) {
       .map(([ref, commit]) => ({ name: ref.slice('refs/heads/'.length), commit })),
     tips = others.map((o) => o.commit),
     known = new Set(tips.length ? lib.inClone(here, tips) : []),
-    shared = others.filter((o) => lib.isShared(here, o.name)).map((o) => o.commit),
+    isShared = lib.sharedIn(here),
+    shared = others.filter((o) => isShared(o.name)).map((o) => o.commit),
     gone = lib.commitsOnlyIn(here, [there], ['HEAD', ...shared]);
   const old = gone.map((c) => c.id),
     standing = new Set(old.length && known.size ? lib.holding(here, [...known], old) : []),
-    author = (commit) => run('log', '-1', '--format=%an', commit).trim(),
-    above = others.filter((o) => standing.has(o.commit)).map((o) => `${o.name} (${author(o.commit)})`),
+    // One git for all of them, however many branches stand there.
+    names = { input: [...standing].join('\n') + '\n', ...left() },
+    who = standing.size ? lib.linesOf(here, ['log', '--no-walk=unsorted', '--format=%H %an', '--stdin'], names) : [],
+    author = new Map(who.map((line) => [line.split(' ')[0], line.slice(line.indexOf(' ') + 1)])),
+    above = others.filter((o) => standing.has(o.commit)).map((o) => `${o.name} (${author.get(o.commit)})`),
     unseen = others.filter((o) => !known.has(o.commit)).map((o) => o.name);
   return [
     `It replaces ${gone.map((c) => c.title).join('; ') || 'nothing'} on GitHub.`,
@@ -607,7 +708,7 @@ function judgePush(branch, lease) {
     missing = [];
   if (!current || branch !== current)
     deny(`Only the current branch (${current || 'none is checked out'}) goes out, to its own name. ${PUSH_FORM}`);
-  if (lib.isShared(here, branch))
+  if (lib.sharedIn(here)(branch))
     deny(`${branch} is a shared branch: work goes there through a pull request. Give it its own branch: git switch -c <name>`);
   const asked = '^(push\\.(default|followtags|recursesubmodules)|remote\\.origin\\.(push|mirror))$',
     harmless =
@@ -696,6 +797,7 @@ try {
     lib = await import('../scripts/lib.mjs');
     secrets = await import('./secrets.mjs');
     shell = await import('./shell.mjs');
+    time = await import('../scripts/time.mjs');
     const powershell = input.tool_name === 'PowerShell',
       { parts, ok } = shell.readCommand(raw, powershell),
       first = parts[0];

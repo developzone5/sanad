@@ -16,7 +16,7 @@ const top = lib.topOf(process.cwd()),
     '--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1',
   ],
   HERE = /^$|(?:^|\.)localhost$|^127\.0\.0\.1$|^\[::1\]$/;
-let browser, page, began; // began: the first address that a page went to
+let browser, page, began, refused; // began: the first address that a page went to. refused: the app said no to what a page sent it
 
 /** Starts it once. None here: the script ends without a fault. */
 async function start() {
@@ -50,6 +50,8 @@ export async function open(role = '', options = {}) {
   page.setDefaultNavigationTimeout(60_000); // a development server builds the first page when it is asked for
   page.on('console', (line) => line.type() === 'error' && errors.push(`${line.text()} ${line.location().url.split('?')[0]}`));
   began = '';
+  refused = false;
+  errors.length = 0;
   const asks = (it) => {
     const { hostname } = new URL(it.url());
     began ||= it.url();
@@ -57,6 +59,7 @@ export async function open(role = '', options = {}) {
   };
   page.on('request', asks);
   page.on('websocket', asks);
+  page.on('response', (r) => (refused ||= r.request().method() !== 'GET' && (r.status() > 399 || r.request().isNavigationRequest())));
   if (role) await (await roles())[role](page, ports);
   return page;
 }
@@ -87,37 +90,108 @@ async function emptyWhy(address, docs) {
   return failed || 'it shows nothing that a person can read';
 }
 
+/** Signs in as this role, or opens a page for a visitor. A refusal is tried again for a minute: the app may still make its accounts. */
+async function enter(role) {
+  for (const until = Date.now() + 60_000; ; await lib.sleep(2000)) {
+    try {
+      return await open(role);
+    } catch (e) {
+      if (refused && Date.now() < until) {
+        await page.close();
+        continue;
+      }
+      console.log(`No link: the sign-in as ${role} does not work.`);
+      return stopped(e);
+    }
+  }
+}
+const textNow = () => page.evaluate(() => document.body.innerText).catch(() => ''),
+  plain = (text) => text.replace(/\s+/g, ' ').toLowerCase();
+/** What the page says when it has stopped changing, ten seconds at most. */
+async function settled() {
+  let text = await textNow();
+  for (const end = Date.now() + 10_000; Date.now() < end;) {
+    await lib.sleep(700);
+    const before = text;
+    if ((text = await textNow()) && text === before) break;
+  }
+  return text;
+}
+/** Why this is not the page that the developer should see, or ''. `others`: what other pages say to this role. */
+async function wrongPage({ path: at, shows }, others) {
+  const answer = await page.goto(at),
+    status = answer?.status() ?? 200, // none: only the part behind # is another one
+    words = plain(shows),
+    placeOf = (address) => {
+      const { pathname, hash } = new URL(address, page.url());
+      return pathname.replace(/(.)\/$/, '$1') + (/^#!?\//.test(hash) ? hash : '');
+    };
+  if (status > 399) return 'it answers ' + status;
+  for (const end = Date.now() + 15_000; !plain(await textNow()).includes(words); await lib.sleep(300)) {
+    if (Date.now() < end) continue;
+    const text = plain(await textNow()).trim();
+    return `the words "${shows}" are not on it. ${text ? `It says: ${text.slice(0, 120)}` : 'It is empty'}`;
+  }
+  if (placeOf(page.url()) !== placeOf(at)) return 'it leads to ' + placeOf(page.url());
+  const same = others.find((it) => it.at !== placeOf(at) && plain(it.text).includes(words));
+  return same ? `the words "${shows}" stand on ${same.at} too, so they do not show that this page came` : '';
+}
+
 /**
- * The app counts as started when the sign-in of each role through its page worked. Only an address that was opened here is given
- * as a link. It is kept for the hand-over, with the code that it was opened on.
+ * The app counts as started when the sign-in of each role through its page worked. Only a page that was opened here in its role,
+ * with the words that only it shows, is given as a link. It is kept for the hand-over, with the code that it was opened on.
  */
-export async function ready(ports, docs, tree) {
-  const none = (why) => console.log(`No link: ${lib.noLink(why)}.`);
+export async function ready(ports, docs, tree, wanted = []) {
+  const none = (why) => console.log(`No link: ${lib.noLink(why)}.`),
+    pages = [];
   lib.writeJson(portsFile, ports);
-  fs.rmSync(lib.openedFile(top), { force: true });
+  // Without a page this only asks whether the app is up: what was opened on the same code still counts.
+  if (wanted.length || !ports.page || lib.readJson(lib.openedFile(top))?.tree !== tree) fs.rmSync(lib.openedFile(top), { force: true });
   if (ports.page && !fs.existsSync(signInFile))
     throw new Error(`write ${signInFile}, then run this again. Its form stands in ${lib.ROOT}/README.md`);
   const names = ports.page ? Object.keys(await roles()) : [],
-    links = new Set();
-  for (const role of names) {
-    await open(role).catch((e) => {
-      none(`the sign-in as ${role} does not work`);
-      return stopped(e);
-    });
-    links.add(began);
+    unknown = wanted.find(({ role }) => role !== '-' && !names.includes(role));
+  if (unknown) throw new Error(`no role ${unknown.role}. There are: ${['-', ...names].join(', ')}`);
+  if (wanted.length && !ports.page) throw new Error('the start file names no port with the name page');
+  let code = 0;
+  for (const role of [...names, '-']) {
+    const mine = wanted.filter((it) => it.role === role);
+    if (role === '-' && !mine.length) continue;
+    await enter(role === '-' ? '' : role);
+    if (!mine.length) continue;
+    const door = role === '-' ? '' : began,
+      others = [];
+    if (door) others.push({ at: new URL(page.url()).pathname, text: await settled() }); // where the sign-in ends
+    const lost = '/sanad-no-such-page';
+    await page.goto(lost).catch(() => {});
+    others.push({ at: 'a page that does not exist', text: await settled() });
+    for (const it of mine) {
+      const why = await wrongPage(it, others).catch((e) => e.message.split('\n')[0]);
+      if (why) none(`${it.path} as ${role === '-' ? 'a visitor' : role}: ${why}`);
+      else pages.push({ role: role === '-' ? '' : role, link: `http://localhost:${ports.page}${it.path}`, door });
+      if (why) code = 1;
+    }
   }
-  const at = ports.page ? ports.page + '/' : docs?.at;
-  if (!at) none('the start file names no page and no docs page, and a bare server has nothing to look at');
-  else if (!names.length) {
-    const why = await emptyWhy('http://localhost:' + at, ports.page ? null : docs).catch((e) => e.message.split('\n')[0]);
-    if (why) none(`port ${at}: ${why}`);
-    else links.add('http://localhost:' + at);
+  if (!ports.page && !docs) none('the start file names no page and no docs page, and a bare server has nothing to look at');
+  else if (!ports.page) {
+    const link = 'http://localhost:' + docs.at,
+      why = await emptyWhy(link, docs).catch((e) => e.message.split('\n')[0]);
+    if (why) none(`port ${docs.at}: ${why}`);
+    else pages.push({ role: docs.username ?? '', link, door: '' });
   }
   await close();
-  if (!links.size) return 0; // the app runs, and requests work
-  lib.writeJson(lib.openedFile(top), { tree, links: [...links], accounts: names.concat((!ports.page && docs.username) || []) });
   const works = names.length ? `The sign-in as ${names.join(', ')} works. ` : '';
-  console.log(`${works}For an example on a page: import { open, close } from '${import.meta.url}'`);
-  for (const link of links) console.log('Open: ' + link);
-  return 0;
+  if (ports.page || pages.length) console.log(`${works}For an example on a page: import { open, close } from '${import.meta.url}'`);
+  if (ports.page && !wanted.length) none('name the pages that changed: app wait <role> <path> "<words that only this page shows>"');
+  // One wrong page, and none is kept: the hand-over needs them all.
+  if (pages.length && !code)
+    lib.writeJson(lib.openedFile(top), {
+      tree,
+      links: pages.map((it) => it.link),
+      accounts: pages.map((it) => it.role).filter(Boolean),
+      pages,
+    });
+  for (const { role, link, door } of pages)
+    console.log(`Open: ${link}${role ? ` as ${role}` : ''}${door ? `, after the sign-in at ${door}` : ''}`);
+  return code;
 }

@@ -8,12 +8,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { changedSince, isCode, isTest, PROSE, sameKind } from './check.mjs';
-import { cellsOf, pageOf } from './html.mjs';
+import { cellsOf, explained, isArabic, pageOf, partOf } from './html.mjs';
 import * as lib from './lib.mjs';
 import { claim } from './room.mjs';
+import { stamp, timePart } from './time.mjs';
 
 const { dirty, git, readJson, stateDir, tryGit } = lib;
 const args = process.argv.slice(2),
+  began = Date.now(),
   top = lib.topOf(process.cwd()),
   me = `node "${lib.ROOT}/scripts/review.mjs"`;
 const say = (text) => console.log(text),
@@ -78,6 +80,12 @@ function diffText(from, to) {
 }
 const helper = (who, prompt) =>
   `Start the helper sanad:reviewer-${prompt} in the background with this message: "Read the brief ${place('brief', who)} and report."\n  It hands in its report itself. Then run: ${me} show${prFlag}\n  Its answer is the report instead? Save it, word for word, in a file and run: ${me} add ${who} <that file>${prFlag}`;
+/** So nobody writes a note about it. */
+const LATER = `## The tests come in a later commit
+
+They are written while you read. That they are not here yet is no note. Is there one already? Read it.
+
+`;
 /** How a reviewer hands in its report. */
 const handIn = (who) => `## Hand in your report
 
@@ -98,7 +106,10 @@ const GUIDE =
     /(?:^|\/)(?:(?:AGENTS|CLAUDE|CONTRIBUTING|README|TESTING|DESIGN|STYLE\w*|CONVENTIONS)\.\w+|\.cursorrules)$|^\.(?:claude|cursor|github)\/(?:rules|(?:copilot-)?instructions)/i,
   SHARED =
     /(?:conftest|[Ff]ixtures?|[Hh]elpers?|[Ff]actor(?:y|ies)|[Bb]uilders?|[Ss]etup|[Uu]tils?|[Mm]ocks?|[Ss]hared|[Cc]ommon|Base|\bbase)(?:\/[^/]+)?\.\w+$/,
-  MADE = /-lock\.(?:json|yaml)$|\.lockb?$|\.Designer\.cs$|ModelSnapshot\.cs$|\.min\.js$|\.snap$/;
+  MADE = /-lock\.(?:json|yaml)$|\.lockb?$|\.Designer\.cs$|ModelSnapshot\.cs$|\.min\.js$|\.snap$/,
+  /** Translations: texts, as a README is. A code file there is one only when it has the name of a language. */
+  TEXTS =
+    /\.(?:po|pot|resx|strings|arb|xlf|xliff)$|(?:^|\/)(?:locales?|i18n|lang|languages|translations?)\/(?:.*\.(?:json|ya?ml|properties)|(?:.*\/)?[a-z]{2}(?:[-_][a-z]{2,4})?\.[jt]s)$/i;
 
 /**
  * Which files belong to the tests, as the project itself shows it: a folder does when most of its code files are tests, whatever its name.
@@ -344,12 +355,12 @@ function brief(ticketOfPr) {
   if (review?.reads.length) fail(`${lib.branchOf(top)} was read already; the next read is: ${me} brief --again`);
   review = fresh;
   const change = task + diffText(shared.sha, commit);
-  if (!args.includes('--small')) return hand(both, change, commit, about);
+  if (!args.includes('--small')) return hand(both, change, commit, LATER + about);
   const migration = changedSince(top, shared.sha).find((f) => /\.sql$|(^|\/)migrations?\//i.test(f));
   if (migration) fail(`a migration is no Small task (${migration}). Run it without --small`);
   review.alone = true;
   const jobs = 'Your report: the `Read` line, then the `Check` lines, then the faults of both jobs.',
-    also = `${about}## You are the only reviewer, so you do this job too\n\n${jobs}\n\n${promptOf('two')}\n\n`;
+    also = `${LATER}${about}## You are the only reviewer, so you do this job too\n\n${jobs}\n\n${promptOf('two')}\n\n`;
   hand(both.slice(0, 1), change, commit, also);
 }
 
@@ -390,16 +401,106 @@ const examples = (text, told) =>
     return told && !isFull(cellsOf(line.slice(begin.length))) ? [] : (begin.match(/E\d+/g) ?? []);
   });
 
+/** The fields of the task, as the page names them in English and in Arabic. */
+const FIELDS = [
+  ['Who', 'من'],
+  ['Where', 'أين'],
+  ['What they do', 'ماذا يفعل'],
+  ['What they see before', 'ماذا يرى قبل'],
+  ['What they see after', 'ماذا يرى بعد'],
+];
+/** All that the open parts of a plan lack. The signs say what a line is, so it holds in every language. */
+function lacksOf(text) {
+  const lines = text.split(/\r?\n/),
+    arabic = isArabic(text),
+    [task, way, solution, decision] = [1, 2, 3, 4].map((n) => partOf(lines, n)),
+    faults = [],
+    need = (part, fits, fault) => part && !part.some((line) => (fits.test ? fits.test(line) : fits(line))) && faults.push(fault);
+  const absent = [1, 2, 3, 5, 6].filter((n) => !partOf(lines, n));
+  if (absent.length)
+    faults.push(
+      `its parts are headings with a number: \`## 1.\` the task, 2 how the code works before the change, 3 the solution, 4 your decision, only when there is one, 5 files, 6 all examples, 7 other technical decisions. Missing: ${absent.join(', ')}`,
+    );
+
+  need(task, /\]\(https?:\/\/|^\W*No link:.*\p{L}{2}/iu, 'part 1 has no link to the ticket. There is none: write the line No link: <why>');
+  // Four words or more, and no name from the code.
+  need(
+    task?.slice(1),
+    (line) =>
+      !/^\s*(?:[|#]|\W*No link:)|`/i.test(line) &&
+      line.replace(/\[[^\]]*\]\([^)]*\)|https?:\S+/g, '').match(/\p{L}[\p{L}\p{M}\p{N}'’-]*/gu)?.length > 3,
+    'part 1 does not begin with the problem. Above its table: one or two plain sentences, who meets it and what goes wrong, with the value of the example and without a name from the code',
+  );
+  const rows = (task ?? []).map(cellsOf).filter(([, value]) => /[\p{L}\p{N}]/u.test(value ?? '')),
+    plain = (label) =>
+      label
+        .replace(/[*:؟?]/g, '')
+        .trim()
+        .toLowerCase(),
+    has = (names) => rows.some(([label]) => names.some((name) => plain(label) === name.toLowerCase()));
+  const other = rows.length >= FIELDS.length && !FIELDS.some(has), // the names of another language
+    fields = task && !other ? FIELDS.filter((names) => !has(names)) : [];
+  if (fields.length)
+    faults.push(
+      `the table of part 1 lacks: ${fields.map(([en, ar]) => (arabic ? ar : en)).join(', ')}. One row each, | the field | a few words |`,
+    );
+
+  if (way) {
+    const steps = way.flatMap((line, i) => (/^\d+[.)]\s/.test(line) ? [i] : [])),
+      number = (i) => /^\d+/.exec(way[i])[0],
+      bare = steps.filter((from, i) => !way.slice(from + 1, steps[i + 1]).some((line) => /^\s+`.*[^\s:`]:\d+(?:-\d+)?`\s*$/.test(line))),
+      marked = steps.filter((i) => /^\d+[.)]\s+\W{0,2}✘/u.test(way[i]));
+    if (steps.length < 3 || steps.length > 6)
+      faults.push(`part 2 shows the way of the example in 3 to 6 numbered steps. It has ${steps.length}`);
+    if (bare.length)
+      faults.push(`step ${bare.map(number).join(', ')} of part 2 has no place. Below it, indented: \`name()\` \`<file>:<line>\``);
+    if (marked.length !== 1)
+      faults.push(`part 2 marks one step, where it goes wrong or where something is missing: 2. ✘ <the step>. It marks ${marked.length}`);
+    need(way, /^\W{0,3}✘.*\p{L}{2}/u, 'part 2 has no cause: below the steps one line that begins with ✘');
+  }
+
+  if (solution) {
+    const blocks = [...solution.join('\n').matchAll(/^```.*\b(before|after)[ \t]*\n([^]*?)^```/gm)],
+      silent = blocks
+        .flatMap(([, , code]) => code.split('\n'))
+        .filter((line) => /[\p{L}\p{N}]/u.test(line) && !explained(line, arabic).why);
+    if (!blocks.some(([, side]) => side === 'after'))
+      faults.push('part 3 has no code: a block that begins with ```js before, and one with ```js after. All of it is new: only after');
+    for (const line of silent.slice(0, 5))
+      faults.push(
+        `a line of code has no explanation at its end, a comment in ${arabic ? 'Arabic' : 'the language of the page'}: ${line.trim().slice(0, 80)}`,
+      );
+    if (silent.length > 5) faults.push(`and ${silent.length - 5} more such lines`);
+    need(solution, /^\W{0,3}★.*\p{L}{2}/u, 'part 3 does not say why this one: a line that begins with ★');
+    need(solution, /^\W{0,3}☆.*\p{L}{2}/u, 'part 3 does not say what else was possible: a line that begins with ☆');
+  }
+
+  const questions = (decision ?? []).flatMap((line, i) => (/^###\s/.test(line) ? [i] : []));
+  if (decision && !questions.length) faults.push('part 4 has no question: ### Q1 <the question>. Nothing to decide: leave the part out');
+  for (const [i, from] of questions.entries()) {
+    const own = decision.slice(from + 1, questions[i + 1]),
+      signs = {
+        '★': 'your recommendation',
+        '✔': 'what the user sees if yes',
+        '✘': 'what the user sees if no',
+        '§': 'where it is said, <file>:<line>, or that nothing says it',
+      },
+      gone = Object.entries(signs).filter(([sign]) => !own.some((line) => new RegExp(`^\\W{0,5}${sign}.*[\\p{L}\\p{N}]`, 'u').test(line)));
+    if (gone.length)
+      faults.push(`${decision[from].replace(/^#+\s*/, '').slice(0, 60)}: it lacks ${gone.map((it) => it.join(' ')).join(', ')}`);
+  }
+  return faults;
+}
+
 function plan(from, ticket) {
   const text = given(from),
     old = textOf(planFile) && !readJson(gateFile), // it was kept before there was a gate, so it goes on without one
     /** The table of a split: each row begins with the number of its part. */
     parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
-    absent = [...'1234567'].filter((n) => !new RegExp(`^(?:#+\\s*|\\*\\*)+${n}[.)]`, 'm').test(text)),
     faults = [
       /(?:localhost|127\.0\.0\.1):\d|\/\/(?:localhost|127\.0\.0\.1)/.test(text) && 'it holds a local address. Take it out',
       !old && !examples(text).includes('E1') && 'its examples have no number. Begin each row of their table with E1, E2 and so on',
-      !old && absent.length && `its parts are headings with a number, 1 to 7. Missing: ${absent.join(', ')}`,
+      ...(old ? [] : lacksOf(text)),
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
   if (ticket) keep(given(ticket), ticketFile);
@@ -407,6 +508,52 @@ function plan(from, ticket) {
   writePage('plan', text, path.dirname(from));
   say('Kept: ' + planPlaces);
 }
+
+/** What the branch changed, from git and in one call: its product files, each with its old and new lines, and those that need only a name. */
+function codeOfBranch() {
+  const from = git(top, ['merge-base', 'origin/' + lib.intoOf(top), 'HEAD']).trim(),
+    diff = (...how) => git(top, ['diff', '-M', ...how, from, 'HEAD']),
+    names = diff('--name-only', '-z').split('\0').filter(Boolean),
+    // A line of code has a sign before it, so only git itself begins a line with these words.
+    own = diff('-U0', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short').split(/^(?=diff --git )/m),
+    ofTests = testSide(list(['ls-files'])),
+    lines = new Map(
+      names.map((f, i) => [
+        f,
+        (own[i] ?? '')
+          .replace(/^[^]*?(?=^@@ |$(?![^]))/m, '')
+          .replace(/^\\ .*\n/gm, '')
+          .trimEnd(),
+      ]),
+    ),
+    isName = (f) => PROSE.test(f) || MADE.test(f) || TEXTS.test(f);
+  return { product: new Map([...lines].filter(([f]) => !isName(f) && !ofTests(f))), others: names.filter((f) => isName(f) && !ofTests(f)) };
+}
+/** The file that a row of "The code from start to end" speaks about, when the row says what it did and what it does now. */
+const fileOf = (line, product) => {
+  const [name = '', ...told] = cellsOf(line),
+    f = name.replace(/[`*]/g, '');
+  return product.has(f) && told.length > 1 && told.slice(0, 2).every((it) => isFull([it])) ? f : '';
+};
+/** Puts the real change below the row of each file, and the names of the other files after the last one. */
+function withCode(part, { product, others }) {
+  const lines = part.split(/\r?\n/),
+    files = lines.map((line) => fileOf(line, product)),
+    isRow = (line = '') => /^\s*\|/.test(line),
+    isRule = (line = '') => isRow(line) && /^[\s:|]*-[\s:|-]*$/.test(line),
+    last = files.findLastIndex(Boolean),
+    unnamed = others.filter((f) => !part.includes(f)).map((f) => `\`${f}\``),
+    out = [];
+  for (const [i, line] of lines.entries()) {
+    const isHead = (isRule(lines[i + 1]) && files[i + 2]) || (isRule(line) && files[i + 1]); // the head of a table that is no table any more
+    if (files[i]) out.push('', '```change', line.trim(), ...product.get(files[i]).split('\n'), '```', '');
+    else if (!isHead) out.push(...(files[i - 1] && isRow(line) && !isRule(lines[i + 1]) ? ['| | |', '|---|---|'] : []), line);
+    if (i === last && unnamed.length) out.push(unnamed.join(', '), '');
+  }
+  return out.join('\n');
+}
+/** Does a line begin with this sign and say something? The page makes one list of all such lines, with its name. */
+const hasList = (part, sign) => new RegExp(`^[-*+ \\t]*${sign}.*\\p{L}{2}`, 'mu').test(part);
 
 /** The one gate at the end: the part "What was done" is whole, or all that is missing is named at once. */
 function done(from) {
@@ -417,7 +564,7 @@ function done(from) {
     tree = lib.treeOf(top),
     accepted = readJson(lib.acceptFile(top, tree)) ?? {},
     opened = readJson(lib.openedFile(top)),
-    { links = [], accounts = [] } = opened?.tree === tree ? opened : {};
+    { links = [], accounts = [], pages = [] } = opened?.tree === tree ? opened : {};
   if (!kept) fail('no plan is kept for this branch');
   const all = lib.openPoints(top),
     points = all.filter((p) => !/^(?:done|one)$/.test(p.id) && accepted[p.id]?.what !== p.what), // the commits become one after this
@@ -426,7 +573,14 @@ function done(from) {
     solved = rows.filter((c) => c.length > 4 && /^[\d\s,،]+$/.test(c[0]) && /[A-Za-z_]\d*:\d/.test(c.join())),
     numbers = solved.flatMap((c) => c[0].match(/\d+/g)),
     tried = examples(part, true),
-    others = links.reduce((text, link) => text.replaceAll(new URL(link).origin, ''), part),
+    // Only the exact addresses that Sanad opened itself: another path of the same app may refuse this role.
+    ours = [...links, ...pages.map((page) => page.door)],
+    others = (part.match(/https?:\/\/(?:localhost|127\.0\.0\.1)[^\s|)>`،]*/g) ?? [])
+      .map((it) => it.replace(/[.,;:*]+$/, ''))
+      .filter((it) => !ours.includes(it)),
+    steps = rows.filter((c) => /^\d+$/.test(c[0]) && /^[34]$/.test(c.length)),
+    code = codeOfBranch(),
+    explainedFiles = part.split('\n').map((line) => fileOf(line, code.product)),
     /** What of a list the part does not hold, and the form it wants. */
     lacks = (list, holds, form) => [list.filter((it) => !holds(String(it))).join(', ')].filter(Boolean).map((these) => these + form);
   const missing = [
@@ -439,23 +593,43 @@ function done(from) {
       ': the notes, | 1 | the fault | why it is one | how it was solved | <file>:<line> |, or | 2, 3 | for small ones',
     ),
     ...lacks(
-      others.match(/https?:\/\/(?:localhost|127\.0\.0\.1)[^\s|)]*/g) ?? [],
-      () => false,
-      ' goes out: Sanad did not open it on this code',
+      [...code.product.keys()],
+      (f) => explainedFiles.includes(f),
+      ': the code from start to end, | <file> | what it did before | what it does now |',
     ),
+    ...(hasList(part, '✔') ? [] : ['the list "Closed": a line that begins with ✔ for each thing that the ticket asked and is done']),
+    ...(hasList(part, '✘')
+      ? []
+      : ['the list "Left": a line that begins with ✘ for each thing that is not done, and why, or that nothing is left']),
+    ...(/^\s*```.*\bchange\s*$/m.test(part) ? ['a code block named change goes out: the change comes from git'] : []),
+    ...lacks(others, () => false, ' goes out: Sanad did not open exactly this address on this code'),
     ...lacks(links, (link) => part.includes(link), ': the link to try it'),
     ...lacks(accounts, (name) => part.toLowerCase().includes(name.toLowerCase()), ': the account, with its login and password'),
   ];
-  if (links.length && !rows.some((c) => /^\d+$/.test(c[0]) && /^[34]$/.test(c.length)))
-    missing.push('the steps: | 1 | what to click | what to see |');
+  if (links.length && !steps.length) missing.push('the steps: | 1 | what to click | what to see |');
+  if (steps.length > 3) missing.push(`${steps.length} steps are too many: three at most, those that worked in Sanad's own browser`);
   if (!links.length && !/^\W*No link:.*\p{L}{2}/imu.test(part))
-    missing.push(`the link. Do: node "${lib.ROOT}/scripts/remote.mjs" app wait. There can be none: write the line No link: <why>`);
+    missing.push(
+      `the link. Do: node "${lib.ROOT}/scripts/remote.mjs" app wait <role> <path> "<words that only this page shows>". There can be none: write the line No link: <why>`,
+    );
   if (missing.length) fail('the hand-over is not complete. Missing:\n- ' + missing.join('\n- '));
   const [, title, rest] = /^(#.*\n)?([^]*)$/.exec(kept);
-  writePage('plan', `${title ?? ''}\n${part}\n\n${rest}`.trim(), path.dirname(from), gate.pictures ?? folder);
-  lib.writeJson(gateFile, { ...gate, done: true, plan: kept });
-  say(`The hand-over is complete. The app: ${links.join(' , ') || 'no link'}`);
+  const time = timePart(top, isArabic(kept));
+  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${rest}`.trim(), path.dirname(from), gate.pictures ?? folder);
+  lib.writeJson(gateFile, { ...gate, done: true, plan: kept, at: Date.now() });
+  say('The hand-over is complete.');
   show();
+  const tries = pages.map(
+    ({ role, link, door }) =>
+      `- ${role || 'without a sign-in'}: ${link}${door ? ` (sign in at ${door})` : ''}, with the login and the password`,
+  );
+  say(
+    `End your turn now. The push waits until the developer has answered. Your last message, with nothing after it:
+- one sentence: what was done, and the page ${pathToFileURL(planPage)}
+${tries.join('\n') || '- no link, and why'}
+- the steps, three at most; then what is left
+- its last line: Write push when you have tried it.`,
+  );
 }
 
 /** The page of a pull request: all that was found, so what the short answer leaves out does not disappear. */
@@ -478,6 +652,8 @@ function answerPage(from) {
   say(`${small} small note(s) stand. All is on the page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
 }
 
+if (!pr && process.env.SANAD_THERE === undefined)
+  process.on('exit', (code) => stamp(top, { tool: 'review', what: args[0] ?? '', from: began, to: Date.now(), code }));
 const commands = { plan, brief, add, answer, accept, show, done },
   [command, ...rest] = args;
 try {

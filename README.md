@@ -28,13 +28,13 @@ An invented example, from a library:
 
 > LIB-42: A reader may extend a loan once, by 7 days. Not when the book is already late.
 
-1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page: the problem, the files that change, the code before and after, and examples with real values.
+1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page. One real example goes through it: the problem in plain words, how the code works before the change and where it goes wrong, the code before and after with a sentence for each line, and what you must decide, with what happens if you say yes or no. The rest is folded away: the files, all examples, the time.
    - E1: the book is due on the 10th, extended on the 10th. New date: the 17th.
    - E2: the same book, extended on the 11th. Refused, because it is late.
 2. **Your go.** You read, ask, and correct. Sanad waits. Only a small task with nothing uncertain shows its plan and goes on. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
 3. **The build.** Sanad writes the code and the tests, the way your project does it.
 4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile a third helper starts your app with throwaway data and tries E1 and E2.
-5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved. It has a link that Sanad opened itself, a test account, and the steps: what to click and what to see.
+5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it, and write `push`.
 6. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
 
 ## What you need
@@ -95,7 +95,12 @@ It shows `Sanad (sanad)` with its version, and three helpers: `reviewer-one`, `r
    go
    ```
 
-4. At the end, open the page and the link of the app, and do the steps.
+4. At the end, open the page and the link of the app, and do the steps. All is right? Type:
+
+   ```text
+   push
+   ```
+
 5. Claude Code asks for the push. Read where it goes, then answer.
 6. You are done with the app? Type:
 
@@ -246,6 +251,9 @@ git config --global sanad.remoteAddress 192.0.2.7
 - It does not answer, or something is missing there? Everything runs on your own PC, and one line says why.
 - It is nearly full? Your own PC takes the next check when it has clear room.
 - Up to three tasks at the same time each get their own copy of the code.
+- The jobs of one task go in order: first the app is on the last commit, then the check, then `prove`. A job waits when the memory there is short, and one line says why. Nothing else runs there? Then it starts anyway.
+- The guard refuses a direct build, test or type check on your own PC, such as `dotnet test`, and names the way that runs there. Formatters are free. It allows them as before when the second PC is known to be off.
+- What a task left there without a living session, such as its containers, is taken down by the next job. Sanad touches only containers that carry its own label.
 
 ## Common problems
 
@@ -259,6 +267,9 @@ git config --global sanad.remoteAddress 192.0.2.7
 | `the packages of web/ are not installed here` | Install them as your project says, for example with `npm install`. |
 | `runs on this PC, because the second PC does not answer` | The work goes on here. Wake the second PC, or save its address as above. |
 | `the second PC cannot start node` | Install Node.js 22 there. |
+| `waits on the second PC` and a reason | An order, or too little memory there. It starts by itself, after 20 minutes at the latest. |
+| `builds, tests or checks types on the developer's own PC` | The guard sends the work to the second PC. Claude does what the line says. |
+| `red before this change too` and tests | They fail in the same way without your change, so they stop nothing. |
 | `I do not know how to check` and a file | Tell Claude the command that runs the tests of that folder. It keeps it for every later task. |
 | An older version after the update | Start a new session, then look again with `claude plugin details sanad`. |
 
@@ -322,9 +333,15 @@ service('server', `-p 127.0.0.1:${port.server}:80 --add-host host.docker.interna
 - It is sent to the second PC: throwaway values only, every connection at 127.0.0.1 or switched off.
 - The project has a setting for its login limit? Switch the limit off here.
 
+**Data without a restart.** `remote.mjs app fill [<service>] <file>` puts a file of data, such as SQL, into the database of the running app. Only a container of this task takes it, never another address and never the database of the tests. It comes back when the app starts again; with `--always` for every task of the project. Other data that is kept under the same name is never replaced silently: `--instead` does it. Postgres, MySQL, MariaDB and SQL Server work by themselves, with the user, the password and the database that the container was given. Another service says in its options how it takes data:
+
+```js
+service('store', `-p 127.0.0.1:${port.store}:27017 mongo:8`, { fill: 'mongosh --quiet' }); // reads the file as its input, in the container
+```
+
 ### The sign-in file
 
-A project with a port named `page` keeps a second small file beside it, `signin.mjs`: the sign-in of each role through the real page. The runner writes it once. `app wait` signs in with every role, and only then the app counts as started. It prints `Open: http://localhost:<port><path>`, the address where the sign-in begins. Take accounts that own demo data; one more is one more line. It holds throwaway accounts only, and stays on your PC.
+A project with a port named `page` keeps a second small file beside it, `signin.mjs`: the sign-in of each role through the real page. The runner writes it once. `app wait` signs in with every role, and only then the app counts as started. A refused sign-in is tried again for a minute, because the app may still be making its accounts. Take accounts that own demo data; one more is one more line. It holds throwaway accounts only, and stays on your PC.
 
 ```js
 const signIn = (email) => async (page) => {
@@ -340,7 +357,7 @@ export default { student: signIn('student@try.local'), teacher: signIn('teacher@
 
 `page` is a page of [Playwright](https://playwright.dev/docs/api/class-page). Sanad fetches its small package `playwright-core` once from npm into its own folder, never into a project, and uses the Chrome or Edge that is installed, without a window and with an empty profile. With `open(role)` of `scripts/browser.mjs` a script of the runner gets a page that is signed in, and needs only the clicks. No Chrome or Edge: one line says so, and the examples are tried with requests only.
 
-**A link is an address that Sanad opened.** A project without a page gives its docs page with `docs(...)`, and Sanad must see real content there, not only an answer. Nothing opens: `app wait` prints `No link:` and why. The address of a bare server is never a link.
+**A link is an address that Sanad opened, in the role that uses it.** `app wait student /loans "Loans of today"` signs in as `student`, opens the page and looks for these words, which only this page shows. Then it prints `Open: http://localhost:<port>/loans as student`. "No access", a 404, an empty page or another page is no link. The role `-` is a visitor. A project without a page gives its docs page with `docs(...)`, and Sanad must see real content there, not only an answer. Nothing opens: `app wait` prints `No link:` and why. The address of a bare server is never a link.
 
 **This browser reaches only this PC.** Every other address has no name in it, also behind a redirect or a proxy. One line names what was blocked: `browser: blocked, because it is not on this PC: ...`. So a page that takes its scripts from the internet stays empty here, as the docs page of some servers does: `No link` is right for it.
 
@@ -386,13 +403,13 @@ Only the owner raises a size limit in `tests/limits.test.mjs`.
 
 > المهمة 42: يستطيع القارئ أن يمدّد الإعارة مرة واحدة، 7 أيام. ولا يستطيع إذا تأخر الكتاب.
 
-1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة. فيها المشكلة، والملفات التي تتغير، والكود قبل وبعد، وأمثلة بقيم حقيقية.
+1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة يمر فيها مثال حقيقي واحد: المشكلة بكلمات بسيطة، وكيف يعمل الكود قبل التعديل وأين الخطأ، والكود قبل وبعد مع شرح لكل سطر، وما تقرره أنت، وماذا يحدث إذا قلت نعم أو لا. والباقي مطوي: الملفات وكل الأمثلة والوقت.
    - المثال الأول: موعد الكتاب يوم 10، والتمديد يوم 10. الموعد الجديد يوم 17.
    - المثال الثاني: الكتاب نفسه، والتمديد يوم 11. يُرفض، لأنه متأخر.
 2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر. المهمة الصغيرة الواضحة وحدها تعرض خطتها ثم تكمل. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
 3. **البناء.** يكتب سند الكود والاختبارات بطريقة مشروعك.
 4. **المراجعان.** لم يكتبا الكود. الأول يسأل: هل اكتمل العمل في كل مكان؟ والثاني يسأل: ما الذي يكسره؟ كل خطأ يُصلَح، أو يُرفض بدليل. وللمهمة الصغيرة مراجع واحد يقوم بالعملين. وفي الوقت نفسه يشغّل مساعد ثالث تطبيقك ببيانات مؤقتة، ويجرّب المثالين.
-5. **رابط التجربة.** تبدأ الصفحة الآن بما تم فعلًا: ماذا ظهر في كل مثال، وكل خطأ وكيف حُلّ. وفيها رابط فتحه سند بنفسه، وحساب تجربة، والخطوات: ماذا تضغط وماذا ترى.
+5. **رابط التجربة.** تبدأ الصفحة الآن بما تم فعلًا: ماذا ظهر في كل مثال، وكل خطأ وكيف حُلّ، وكل الكود الذي تغيّر، ملفًا بعد ملف، بأسطره القديمة والجديدة من جيت. وفيها لكل دور رابط الصفحة التي تغيّرت، فتحه سند بنفسه، وحساب تجربة، وثلاث خطوات على الأكثر. ثم ينتظر سند: تجرّب، ثم تطلب الإرسال.
 6. **الإرسال.** يسألك سند، ويذكر ماذا يذهب وإلى أين. لا يُرسل شيء إلا بموافقتك. ثم يسألك مرة أخرى قبل فتح طلب الدمج. وبعد أي تعديل لاحق يعود الطلب التزامًا واحدًا: يسألك سند، ويذكر الالتزامات التي يستبدلها والملفات التي تختلف والفروع التي ما زالت مبنية على القديم. ولا يستبدل أبدًا التزامًا وضعه شخص آخر، ولا يلغي ما دمجه الآخرون في هذه الأثناء. سند لا يدمج أبدًا: الدمج لك.
 
 ## ماذا تحتاج
@@ -483,7 +500,11 @@ claude
 ابدأ
 ```
 
-**4.** في النهاية افتح الصفحة ورابط التطبيق، ونفّذ الخطوات.
+**4.** في النهاية افتح الصفحة ورابط التطبيق، ونفّذ الخطوات. هل كل شيء صحيح؟ اكتب:
+
+```text
+أرسل
+```
 
 **5.** يظهر سؤال قبل الإرسال. اقرأ إلى أين يذهب التغيير، ثم أجب.
 
@@ -741,6 +762,9 @@ git config --global sanad.remoteAddress 192.0.2.7
 - هل لا يرد، أو ينقصه شيء؟ يعمل كل شيء على جهازك، وسطر واحد يقول السبب.
 - هل امتلأ تقريبًا؟ يأخذ جهازك الفحص التالي إذا كانت فيه سعة.
 - تعمل حتى ثلاث مهام في الوقت نفسه، ولكل منها نسختها من الكود.
+- أعمال المهمة الواحدة تسير بالترتيب: يصل التطبيق أولًا إلى آخر حفظ، ثم الفحص، ثم إثبات القواعد. وإذا قلّت الذاكرة هناك ينتظر العمل، وسطر واحد يقول السبب. وإذا لم يعمل شيء آخر يبدأ فورًا.
+- يرفض الحارس البناء والاختبار وفحص الأنواع مباشرة على جهازك، ويذكر الأمر الذي يعمل هناك. أما أدوات التنسيق فمسموحة. وإذا عُرف أن الجهاز الثاني مغلق يسمح بها كالسابق.
+- ما بقي هناك من مهمة انتهت جلستها يزيله العمل التالي. ولا يلمس سند إلا الحاويات التي تحمل علامته.
 
 ## مشكلات شائعة
 
@@ -754,6 +778,9 @@ git config --global sanad.remoteAddress 192.0.2.7
 | `the packages of web/ are not installed here` | ثبّت حزم المشروع كما يقول المشروع. |
 | `runs on this PC, because the second PC does not answer` | يستمر العمل هنا. شغّل الجهاز الثاني، أو احفظ عنوانه كما سبق. |
 | `the second PC cannot start node` | ثبّت نود 22 على الجهاز الثاني. |
+| `waits on the second PC` | ترتيب الأعمال، أو ذاكرة قليلة هناك، وبعدها السبب. يبدأ وحده، بعد 20 دقيقة على الأكثر. |
+| `builds, tests or checks types on the developer's own PC` | يحوّل الحارس العمل إلى الجهاز الثاني. ينفّذ كلود ما في السطر. |
+| `red before this change too` | اختبارات تفشل بالطريقة نفسها دون تغييرك، فلا توقف شيئًا. |
 | `I do not know how to check` | أخبر كلود بالأمر الذي يشغّل اختبارات ذلك المجلد. يحفظه لكل مهمة بعدها. |
 | إصدار قديم بعد التحديث | ابدأ جلسة جديدة، ثم اعرض تفاصيل سند مرة أخرى. |
 
@@ -777,6 +804,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 - فيه قيم مؤقتة فقط، وكل اتصال يبقى على جهازك أو يُغلق.
 - عنوان الخادم يُكتب للصفحة فيه، بالاسم الذي يقرؤه كود الصفحة. فلا يغلبه أي ملف أسرار في المشروع.
 - في النهاية تُحذف كل حاوية وكل صورة بُنيت هنا.
+- تدخل بيانات التجربة إلى قاعدة بيانات التطبيق وهو يعمل، دون إعادة تشغيل. ولا تدخل أبدًا إلى قاعدة الاختبارات أو عنوان آخر. وتعود وحدها عندما يبدأ التطبيق من جديد.
 
 ### ملف الدخول
 
@@ -784,7 +812,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 
 [The sign-in file](#the-sign-in-file)
 
-- الرابط عنوان فتحه سند ورأى فيه محتوى حقيقيًا. وعنوان خادم دون صفحة ليس رابطًا أبدًا.
+- الرابط عنوان الصفحة التي تغيّرت، فتحه سند بالدور الذي يستعملها ورأى فيه كلماتها. وصفحة منع الدخول أو الصفحة الفارغة ليست رابطًا. وعنوان خادم دون صفحة ليس رابطًا أبدًا.
 - يصل متصفح سند إلى جهازك فقط. وسطر واحد يسمّي كل عنوان مُنع.
 - لذلك تبقى فارغة كل صفحة تأخذ أجزاءها من الإنترنت.
 

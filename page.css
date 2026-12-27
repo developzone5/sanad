@@ -1,11 +1,57 @@
 /* The look of the plan page. scripts/html.mjs puts it into each page. */
-:root { color-scheme: light dark }
-body { max-width: 58rem; margin: auto; padding: 2rem; font: 17px/1.65 system-ui, sans-serif; overflow-wrap: break-word }
-h2 { margin-top: 2.5rem } li { margin: .4rem 0 } li strong { color: light-dark(#0a6b5d, #5fd0bb) }
-table { border-collapse: collapse; display: block; overflow-x: auto } td:has(code) { min-width: 11rem }
-th, td { padding: .6rem .8rem; text-align: match-parent; vertical-align: top }
-th, td, img { border: 1px solid #8885 } th, code, pre { background: #8882 }
-pre { padding: 1rem; white-space: pre-wrap } code { direction: ltr; unicode-bidi: isolate }
-pre, code, small { overflow-wrap: anywhere } small { unicode-bidi: isolate; opacity: .75 }
-input { position: absolute; opacity: 0 } img { max-width: 100%; cursor: zoom-in } :focus-visible + img { outline: 3px solid }
-label:has(:checked) { position: fixed; inset: 0; overflow: auto; background: Canvas } :checked + img { max-width: none; cursor: zoom-out }
+:root {
+  color-scheme: light dark;
+  --back: light-dark(#eceff3, #0f1319); --sheet: light-dark(#fff, #171c24); --soft: light-dark(#f5f7f9, #1e242e); --edge: light-dark(#d9dfe6, #2d3642);
+  --text: light-dark(#18212c, #e4e9ef); --dim: light-dark(#5b6876, #97a4b3); --blue: light-dark(#1b57b8, #8db8ff);
+  --red: light-dark(#b1271b, #ff9489); --pink: light-dark(#fdeeec, #351c1b); --green: light-dark(#14713a, #74d998); --mint: light-dark(#e9f6ee, #14291d);
+  --amber: light-dark(#8a5700, #f0bd6a); --sand: light-dark(#fff5e2, #2c2314); --sky: light-dark(#edf3fd, #182540);
+}
+* { box-sizing: border-box }
+html { background: var(--back); color: var(--text) }
+body { max-width: 62rem; margin: 2.5rem auto; padding: 2.5rem 3rem 3rem; background: var(--sheet); border: 1px solid var(--edge); border-radius: .75rem; font: 17px/1.75 'Segoe UI', 'Noto Sans Arabic', system-ui, sans-serif; overflow-wrap: break-word }
+h1 { margin: 0 0 .5rem; font-size: 1.9rem; line-height: 1.35 } h1 + p { margin: 0; font-weight: 600 }
+h2 { margin: 3rem 0 1rem; padding-bottom: .5rem; border-bottom: 2px solid var(--edge); font-size: 1.35rem } h3 { margin: 1.75rem 0 .75rem; font-size: 1.1rem }
+p { margin: .75rem 0 } .lead { font-size: 1.2rem; line-height: 1.7 } a { color: var(--blue) } hr { border: 0; border-top: 1px dashed var(--edge); margin: .5rem 0 }
+code, pre, b, small[dir] { font-family: 'Cascadia Code', Consolas, monospace } code { direction: ltr; unicode-bidi: isolate; padding: .1em .35em; border-radius: .25rem; background: var(--soft); font-size: .85em }
+pre { padding: 1rem; background: var(--soft); border-radius: .5rem; white-space: pre-wrap } pre, code, small { overflow-wrap: anywhere } small { unicode-bidi: isolate; color: var(--dim) }
+
+/* Tables. The last two rows of the task are what the person sees before and after: two large fields side by side. */
+table { width: 100%; margin: 1rem 0; border-collapse: collapse; font-size: .95em } th, td { padding: .6rem .9rem; border-bottom: 1px solid var(--edge); text-align: start; vertical-align: top } td:first-child:not(:has(code)) { width: 1%; white-space: nowrap }
+th { color: var(--dim); font-weight: 600; font-size: .9em } td:has(code) { min-width: 11rem }
+table:has(tr.bad) > tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem } table:has(tr.bad) tr { grid-column: 1 / -1; display: grid; grid-template-columns: 9rem 1fr }
+table:has(tr.bad) tr:first-child:has(th) { display: none } table:has(tr.bad) td:first-child { width: auto !important; color: var(--dim) }
+table tr:is(.bad, .good) { grid-column: auto !important; display: block !important; margin-top: 1rem; padding: 1rem 1.25rem; border-radius: .5rem }
+tr:is(.bad, .good) td { display: block; padding: 0; border: 0 } tr:is(.bad, .good) td:last-child { font-size: 1.6rem; font-weight: 700; line-height: 1.4 }
+.bad { background: var(--pink) } .good { background: var(--mint) } tr.bad td, .bad > strong, .bad p strong { color: var(--red) !important } tr.good td, .good p strong { color: var(--green) !important }
+p.bad { padding: .75rem 1.25rem; border-radius: .5rem }
+
+/* The steps of the code, and the files of a change: both are a way, so a line joins them. */
+ol { list-style: none; margin: 1.25rem 0; padding: 0 } ol > li { position: relative; margin: 0; padding: 0 0 1.25rem; padding-inline-start: 3rem }
+ol > li::before { content: counter(list-item); position: absolute; inset-inline-start: 0; top: 0; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: var(--sky); color: var(--blue); font-weight: 700; line-height: 1.9rem; text-align: center }
+ol > li:not(:last-child)::after { content: ''; position: absolute; inset-inline-start: .9rem; top: 2.1rem; bottom: .2rem; border-inline-start: 2px solid var(--edge) }
+ol > li.bad { background: none; color: var(--red); font-weight: 600 } ol > li.bad::before { background: var(--red); color: var(--sheet) } .where { margin: 0; text-align: end; font-weight: 400 } [dir=ltr] .where { text-align: start } .where code { color: var(--dim) }
+
+/* Code. A line has its number and its sign in front, so that a copy of it is only code. */
+.code { margin: 1rem 0; padding: .75rem 0; border-radius: .5rem; overflow: hidden } .code > * { margin: 0; padding: .1rem 1.25rem } .code > p { font-size: .9em } .code > p:first-child { font-weight: 700; font-size: 1em }
+.code code { display: block; border-radius: 0; background: none; white-space: pre-wrap; font-size: .85em; line-height: 1.8 } .code mark { background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; border-radius: .2rem }
+.file .code { margin: 0; padding: .5rem 0; border-radius: 0 0 .5rem .5rem; background: var(--soft) } .file .code code { position: relative; padding-left: 5.5rem }
+.file .code .bad { background: var(--pink); color: var(--red) } .file .code .good { background: var(--mint); color: var(--green) }
+.file code::before { content: attr(data-line); position: absolute; left: 0; width: 3rem; text-align: right; color: var(--dim) } .file code::after { content: attr(data-sign); position: absolute; left: 4rem }
+
+/* What is folded. */
+details { border-bottom: 1px solid var(--edge) } summary { padding: .9rem 0; cursor: pointer } summary :is(h2, h3) { display: inline; margin: 0; padding: 0; border: 0; font-size: 1.1rem } summary::marker { color: var(--dim) }
+.file { margin: 1rem 0; border: 1px solid var(--edge); border-radius: .5rem } .file summary { display: grid; grid-template-columns: auto auto 1fr; gap: .25rem 1rem; align-items: baseline; padding: 1rem 1.25rem }
+.file summary > small:nth-of-type(2) { grid-column: 1 / -1; grid-row: 2; text-align: start; justify-self: start } .file ins, .file del { text-decoration: none } .file ins { color: var(--green) } .file del { color: var(--red) }
+.file summary span { grid-column: 1 / -1 } .file summary span strong { display: inline-block; min-width: 3rem } .was strong { color: var(--red) } .now strong { color: var(--green) }
+
+/* What is closed and what is left, and the decision. */
+ul { padding-inline-start: 1.5rem } li { margin: .35rem 0 } ul:is(.yes, .no) { list-style: none; margin: 1rem 0; padding: 1rem 1.25rem; border-radius: .5rem }
+ul.yes { background: var(--mint) } ul.no { background: var(--sand) } ul.yes > strong { color: var(--green) } ul.no > strong { color: var(--amber) } ul.yes > li::before { content: '✓'; color: var(--green) } ul.no > li::before { content: '○'; color: var(--amber) } ul:is(.yes, .no) > li::before { display: inline-block; width: 1.6rem; font-weight: 700 }
+p:is(.best, .other) strong { display: block; color: var(--dim); font-size: .9em }
+.ask { margin: 0; padding: .1rem 1.75rem; background: var(--sky) } .ask:has(h2) { margin-top: 3rem; padding-top: 1.25rem; border-radius: .75rem .75rem 0 0 } .ask h2 { margin: 0; padding: 0; border: 0; color: var(--blue) } .ask:not(:has(+ .ask)) { padding-bottom: 1.25rem; margin-bottom: 2rem; border-radius: 0 0 .75rem .75rem }
+.ask ul { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; list-style: none; padding: 0 } .ask li { margin: 0; padding: .75rem 1rem; border-radius: .5rem; background: var(--sheet) } .ask li strong { display: block; color: var(--dim); font-size: .85em } .ask li:is(.best, .said) { grid-column: 1 / -1 } .ask li.best strong { color: var(--blue) } .ask li.best { font-weight: 600 }
+
+img { max-width: 100%; border: 1px solid var(--edge); border-radius: .5rem; cursor: zoom-in } input { position: absolute; opacity: 0 } :focus-visible, :focus-visible + img { outline: 3px solid var(--blue); outline-offset: 2px }
+label:has(:checked) { position: fixed; inset: 0; z-index: 1; overflow: auto; background: Canvas } :checked + img { max-width: none; cursor: zoom-out }
+@media (max-width: 45rem) { body { margin: 0; padding: 1.25rem; border: 0; border-radius: 0 } .ask ul, table:has(tr.bad) > tbody { display: block } }
+@media print { html, body { background: none; border: 0; margin: 0 } }

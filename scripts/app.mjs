@@ -1,18 +1,20 @@
-// app.mjs: called by remote.mjs. With "wait" it waits until the app of this folder answers on the last commit. Else it runs the
-// start file of the project (README.md shows its form) and keeps the app up until the command that started it ends,
-// or for two hours after the last commit or "wait".
+// app.mjs: called by remote.mjs. With "wait" it waits until the app of this folder answers on the last commit. With "fill" it puts the
+// data that it is given into a database of the running app. Else it runs the start file of the project (README.md shows its form) and
+// keeps the app up until the command that started it ends, or for two hours after the last commit or "wait".
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { appFile, appOf, git, killTree, noLink, q, sleep, stateDir, topOf, win, writeJson } from './lib.mjs';
+import { appFile, appOf, dataFile, git, keepData, killTree, noLink, q, readJson, sleep, stateDir, topOf, win, writeJson } from './lib.mjs';
+import { APP, docker, HERE, sweepApps } from './own.mjs';
 
 const top = topOf(process.cwd()),
   mine = appFile(top),
   headOf = () => git(top, ['rev-parse', 'HEAD']).trim(),
   port = Object.fromEntries(process.argv.slice(2).map((p) => p.split('='))),
-  app = { pid: process.pid, ending: false, commit: '', failed: '', tests: {}, said: ['ports: ' + JSON.stringify(port)] },
+  // `services`: { name: { id, ports, client } }, the containers of this app and how each takes data
+  app = { pid: process.pid, ending: false, commit: '', failed: '', tests: {}, services: {}, said: ['ports: ' + JSON.stringify(port)] },
   running = new Set(),
   containers = [],
   images = [],
@@ -48,11 +50,82 @@ async function copyInto(id, copy) {
   return done;
 }
 
+/** By the image: the command in a container that reads data and stops at the first fault, and what makes all of it one step or none. */
+const MYSQL = ['SET autocommit=0;\n', '\nCOMMIT;\n']; // also what comes after a statement that saves by itself, such as TRUNCATE, is one step
+const CLIENTS = [
+  [
+    /postg|pgvector|timescale/,
+    'PGPASSWORD="$POSTGRES_PASSWORD" exec psql -X -q -1 -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-${POSTGRES_USER:-postgres}}"',
+  ],
+  [
+    /mariadb/,
+    'MYSQL_PWD="${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}" exec mariadb -uroot --default-character-set=utf8mb4 $MARIADB_DATABASE$MYSQL_DATABASE',
+    MYSQL,
+  ],
+  [/mysql/, 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --default-character-set=utf8mb4 $MYSQL_DATABASE', MYSQL],
+  [
+    /mssql|azure-sql/,
+    'exec $(ls /opt/mssql-tools*/bin/sqlcmd | tail -1) -C -b -X1 -f 65001 -S localhost -U sa -P "${MSSQL_SA_PASSWORD:-$SA_PASSWORD}" -i /dev/stdin',
+    ['SET XACT_ABORT ON;\nBEGIN TRANSACTION;\nGO\n', '\nGO\nCOMMIT;\nGO\n'],
+  ],
+];
+/** What a file of data could use to leave its database: commands of the client, and SQL that opens another server. */
+const LEAVES =
+  /\\(?:!|\.[ \t]+\S|(?:c|connect|cd|e|edit|ef|ev|i|ir|include|include_relative|o|out|g|gx|gexec|copy|s|w|write|setenv|lo_import|lo_export)(?=[\s\\|(]|$))|^\s*(?:source|system|connect)\s|^\s*(?::(?:connect|r|setvar)\b|:?!!)|\b(?:dblink\w*|\w+_fdw|openrowset|opendatasource|sp_addlinkedserver|xp_cmdshell)\b|\bprogram\s+'|\bcreate\s+(?:server|subscription)\b|\bengine\s*=\s*federated\b/im;
+
+/** psql runs what stands in backquotes behind any of its own commands. */
+const RUNS = /\\[a-z]\w*[^\n`]*`[^\n`]*`?/i;
+/** Is this service the database of the tests? Their settings name its port. */
+const ofTests = (app, { ports }) => ports.some((p) => Object.values(app.tests).some((value) => new RegExp(`\\b${p}\\b`).test(value)));
+/** The service that data goes into: the named one, else the only one that takes data. And the names of all that do. */
+function goesInto(app, service) {
+  const all = Object.entries(app.services),
+    can = all.filter(([, it]) => it.client && !ofTests(app, it));
+  return {
+    names: can.map(([key]) => key).join(', ') || 'none',
+    to: all.find(([key]) => key === service) ?? (!service && can.length === 1 ? can[0] : []),
+  };
+}
+/** Puts data into a database of the running app: only into a container that this app made, and never into the one of the tests. */
+function put(app, { service, name, text }) {
+  const {
+    names,
+    to: [key, to],
+  } = goesInto(app, service);
+  if (!to) return `${service ? `this app has no service ${service}` : 'name the service'}. These take data: ${names}`;
+  if (ofTests(app, to)) return `${key} is the database of the tests, and they make their own data. These take data: ${names}`;
+  if (!to.client) return `nothing says how ${key} takes data. Give its service a \`fill\` in the start file: the command that reads it`;
+  const leaves = (LEAVES.exec(text) ?? (/\bpsql\b/.test(to.client) && RUNS.exec(text)) ?? [])[0]?.trim();
+  if (leaves) return `${name} holds \`${leaves}\`, which can leave this database. Only plain data goes in`;
+  if (docker(['inspect', '--format', `{{index .Config.Labels "${APP}"}}`, to.id]).stdout?.trim() !== markOf(app.pid))
+    return `${key} is not a container of this app`;
+  const [before, after] = to.around ?? ['', ''],
+    end = /^\nCOMMIT/.test(after) && !/;\s*$/.test(text) ? ';' : '', // the last one may stand without it
+    r = docker(['exec', '-i', to.id, 'sh', '-c', to.client], { input: before + text + end + after });
+  return r.status === 0
+    ? ''
+    : `${key} refused ${name}: ${String(r.stderr || r.stdout || r.error)
+        .trim()
+        .split('\n')
+        .slice(0, 3)
+        .join(' ')}`;
+}
+/** Whose container it is: the process that ends it, and its PC, because several can use one Docker. */
+const markOf = (pid) => `${pid}@${HERE}`;
+/** Puts back the data that is kept, into all services or one. Data that no longer fits gives a line and stops nothing. */
+function fillAgain(only) {
+  for (const it of readJson(dataFile(top)) ?? []) {
+    if (only && goesInto(app, it.service).to[0] !== only) continue;
+    const why = put(app, it);
+    console.log(why ? `app: data left out: ${why}` : `app: ${it.name} is filled in again`);
+  }
+}
+
 /**
  * A throwaway container. Gives its name. A PC may stop it when nobody uses it; then it starts again.
- * With `build` its image is made from a folder of the commit, without what git ignores.
+ * With `build` its image is made from a folder of the commit, without what git ignores. `fill`: how it takes data, for `app fill`.
  */
-async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url } = {}) {
+async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill } = {}) {
   const id = `${path.basename(stateDir(top))}-${path.basename(top)}-${name}`.replace(/[^\w.-]/g, ''),
     image = id.toLowerCase(),
     [, options, folder] = /^(.*?)(\S+)$/.exec(build) ?? [],
@@ -67,7 +140,7 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
     if (build && !(await sh(`${code} | docker build -q -t ${image} ${options}-`, {}, 'inherit')))
       throw new Error(`the image of ${name} cannot be built`);
     await needs;
-    const all = `docker create --name ${id} ${settings.join('')}${args}${build ? ` ${image} ${run}` : ''}`;
+    const all = `docker create --name ${id} --label ${APP}=${markOf(process.pid)} ${settings.join('')}${args}${build ? ` ${image} ${run}` : ''}`;
     if (!((await sh(all, { env }, 'inherit')) && (!copy || (await copyInto(id, copy))) && (await sh('docker start ' + id, {}, 'inherit'))))
       throw new Error(`the service ${name} does not start`);
     const keep = async () => {
@@ -83,6 +156,9 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
     });
   };
   containers.push(id);
+  const ports = [...args.matchAll(/(?:-p|--publish)[ =](?:[\d.]+:)?(\d+):/g)].map((m) => m[1]);
+  const [, client, around] = (!build && CLIENTS.find(([image]) => image.test(args))) || [];
+  app.services[name] = { id, ports, client: fill ?? client, around: fill ? undefined : around };
   if (build) images.push(image);
   parts.push({ name, files, begin, runs: () => up });
   await begin();
@@ -113,6 +189,7 @@ async function follow(commit) {
     if (it.runs() && !files.some((f) => it.files?.test(f))) continue;
     console.log(`app: ${it.name} starts again`);
     await it.begin().catch((e) => (app.failed = e.message));
+    if (app.services[it.name]) fillAgain(it.name);
   }
 }
 
@@ -140,7 +217,21 @@ async function wait() {
   return 1;
 }
 
+/** `app fill`, called with the name of the file, the service or '', and the data as its input. */
+async function fill([name, service = '']) {
+  const text = fs.readFileSync(0, 'utf8'),
+    it = { service, name, text };
+  let now;
+  while ((now = appOf(top)) && !now.commit) await sleep(300); // it still starts
+  const why = now ? put(now, it) : 'none runs for this task';
+  if (!why) keepData(dataFile(top), it);
+  console.log(why ? `app: nothing is kept. ${why}.` : `app: ${name} is in the running app, and comes back when it starts again`);
+  return why ? 1 : 0;
+}
+
+if (process.argv[2] === 'fill') process.exit(await fill(process.argv.slice(3)));
 if (process.argv[2] === 'wait' || appOf(top)) process.exit(await wait());
+sweepApps(); // what an app left behind whose session is over
 process.stdin.on('end', () => end(0)).resume(); // the command that started it is gone
 process.stdout.on('error', () => {});
 process.on('uncaughtException', (e) => {
@@ -156,6 +247,7 @@ const first = headOf(),
   tests = (settings) => Object.assign(app.tests, settings);
 const { default: go } = await import(pathToFileURL(path.join(stateDir(top), 'start.mjs')));
 await go({ port, service, program, answers, sh, tests, say, docs });
+fillAgain();
 app.commit = first;
 console.log(['app: it runs', ...app.said].join('\n'));
 for (let seen = 0; ; await sleep(300)) {

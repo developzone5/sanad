@@ -19,7 +19,7 @@ What breaks it? Write the list before you judge. It holds everything that decide
 - each condition in the new code that lets something through or refuses it;
 - each check that the known standard or the library's own guide asks for here: for access, identity, money, secrets, files from outside, and every other thing that has one. Name the standard and the guide, go through their checks one by one, and find each in the code. One that nobody wrote stands on the list too, also when all that is there is right.
 
-Then ask two things for each one on the list.
+Ask the first two questions for each one on the list, the last two for the whole change.
 
 **Which input gets past it?** Try:
 - each role that the route lets in, not only the one the ticket names; no login; the id of somebody else's row;
@@ -30,7 +30,20 @@ Then ask two things for each one on the list.
 
 **Who writes each value that it trusts?** A claim, a role, an id, a price, a date, a file type: name every way in which it can come to hold the value that passes, also what another system does by itself.
 
+**Where does each value from outside end?** Follow it from a request, file, header, other service or old row to every place that uses it: a query (SQL injection), a page (XSS), a command, a file path, an address that the server opens (SSRF), a redirect, a log, a field that the caller may not set (mass assignment), XML or a serialized object. Name what makes it harmless there: a parameter, escaping, a list of allowed values. Nothing does: a fault.
+
+**What did nobody think of?** Only where the change has it:
+- a call to an outside service: a time limit, and no open transaction around it;
+- a login, a code or a message: a limit on tries. A sign-in cookie: a check against other sites (CSRF). CORS: only known sites;
+- an answer or a log: nothing that its reader may not know;
+- a password or token: a strong method, never one that can be guessed. A new package: no version with a known hole;
+- a big table: never all of it in memory. A connection or file: closed, after an error too. Async code: no call that blocks it;
+- an error: the user never sees success after it;
+- a cache, such as Redis: the key names all that the value depends on (role, school, user), each write clears it, it expires, and nothing personal has a shared key. Only data that many read at once needs one: never one user's own list, or a value that must be exact now.
+
 Follow each input and each way through the code until you can name the exact result. An input that no page, app or known caller sends is a fault only when it opens access, or loses or damages data. Otherwise it is the rare, harmless case.
+
+Ask of each new test too: which line of our code that exists now turns it red when it is changed? None: it protects nothing and goes out. A test that something deleted stays deleted has none.
 
 A text that says something is safe or on purpose, in the pull request, a commit message or a comment in the code: look for the condition under which it is false, and for lines that the project does not need.
 

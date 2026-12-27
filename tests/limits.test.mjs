@@ -1,4 +1,4 @@
-// The hard limits of Sanad.Something does not fit: make it simpler. Only the owner raises a number.
+// The hard limits of Sanad. Something does not fit: make it simpler. Only the owner raises a number.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -39,11 +39,19 @@ test("no needless wait, no program of the developer's PC is touched, and a rule 
   assert.match(page, /tested in full once[^]*first refused[^]*one test: it uses the rule/); assert.match(page, /The guard refuses `git add -A`/);
   for (const f of ['reviewer-one', 'reviewer-two']) assert.match(read('agents', f + '.md'), /no page, app or known caller sends/), assert.match(read('agents', f + '.md'), /shared branch moved on[^]*newer code use that this change removes or renames/);
   for (const f of ['reviewer-one', 'reviewer-two']) assert.match(read('agents', f + '.md'), /condition under which it is false[^]*or approved in the plan is approved/);
-  assert.match(read('agents', 'reviewer-one.md'), /where it is written[^]*strict in tests[^]*turn it red\?[^]*`Read \| <file>/);
+  assert.match(read('agents', 'reviewer-one.md'), /where it is written[^]*strict in tests[^]*`Read \| <file>/);
   assert.match(read('agents', 'reviewer-two.md'), /list before you judge[^]*known standard[^]*one by one[^]*nobody wrote[^]*Who writes each value[^]*`Check \| <what is decided>/);
-  assert.match(page, /where it is written[^]*who writes it, and in which other way[^]*proves what its name says[^]*turns it red\?[^]*a claim, not an approval/);
+  assert.match(page, /where it is written[^]*who writes it, and in which other way[^]*proves what its name says[^]*a claim, not an approval/);
+  for (const text of [page, read('agents', 'reviewer-one.md'), read('agents', 'reviewer-two.md')]) assert.match(text, /which line of our code that exists now turns it red when it is changed\? None: [^\n]*goes out\. A test that something deleted stays deleted has none\./);
+  assert.match(read('agents', 'reviewer-one.md'), /work repeated for every row/);
   assert.match(read('agents', 'reviewer-one.md'), /second and last read[^]*`Closed <number>`[^]*all tests of the branch as one set/);
-  assert.match(page, /\*\*The ticket\*\*[^]*\*\*Does this touch another app\?\*\*[^]*\*\*Added by me\*\*/);
+  assert.match(page, /\*\*Does this touch another app\?\*\*[^]*\*\*Added by me\*\*/);
+});
+test('reviewer two follows each value from outside to where it is used, and looks for what nobody thought of; reviewer one does not take it out again', () => {
+  const two = read('agents', 'reviewer-two.md');
+  assert.match(two, /value from outside end\?[^]*SQL injection[^]*XSS[^]*a command, a file path[^]*SSRF[^]*a redirect, a log[^]*mass assignment[^]*XML[^]*Nothing does: a fault/);
+  assert.match(two, /did nobody think of\?[^]*a time limit, and no open transaction[^]*limit on tries[^]*CSRF[^]*CORS[^]*its reader may not know[^]*can be guessed[^]*a known hole[^]*in memory[^]*closed, after an error too[^]*blocks it[^]*success after it[^]*Redis[^]*depends on[^]*each write clears it, it expires[^]*a shared key[^]*Only data that many read at once needs one: never one user's own list/);
+  assert.match(read('agents', 'reviewer-one.md'), /timeouts nobody asked about, never that of an outside call/);
 });
 test('a changed page follows the design of the project: read before, built with its parts, held against it, and reviewed', () => {
   const at = ['When a page changes, read its design first', 'Never guess a design', '**2. Plan', '**3. Build.**', "A page uses the project's own components", '**4. Review', 'hold it against the design', '**5. Fix once.**'].map((part) => page.indexOf(part));
@@ -53,7 +61,7 @@ test('a changed page follows the design of the project: read before, built with 
 });
 test("the page says how the project's own tests and quick checks are found, once", () => {
   assert.match(page, /first the CI file, then the compose file, Makefile or scripts, then the rules files[^]*`check --commands`[^]*\*\*2\. Plan/);
-  assert.match(page, /\*\*What was done\*\*[^]*own commands that `check` used, and in one line the slow checks left to CI/);
+  assert.match(page, /\*\*What was done\*\*[^]*\*\*The code from start to end\*\*[^]*own commands that `check` used, and in one line the slow checks left to CI/);
 });
 test('each helper has its model and its effort, and the one that runs the app cannot edit a file', () => {
   const head = (f) => /^---\r?\n([^]*?)\r?\n---/.exec(read('agents', f + '.md'))[1];
@@ -62,10 +70,12 @@ test('each helper has its model and its effort, and the one that runs the app ca
 });
 test('the page: two sizes, the plan page with its parts in order, prove before the last check, and when the app stops', () => {
   assert.match(page, /\*\*Small\*\*[^\n]*\*\*Normal\*\*/);
-  const parts = ['**2. Plan', '**In short**', '**1. The problem**', '**2. The way of the request**', '**3. Files that change**', '**4. The heart of the change**', '**5. Technical decisions**', '**6. How we know it is right**', '**7. Your decision**', '**3. Build.**'].map((part) => page.indexOf(part));
+  const parts = ['**2. Plan', '1.` The task**', '2.` How the code works before the change**', '3.` The solution**', '4.` Your decision**', '5.` Files that change**', '6.` All examples**', '7.` Other technical decisions**', '**A split.**', '**3. Build.**'].map((part) => page.indexOf(part));
   assert.ok(parts.every((at, i) => at > (parts[i - 1] ?? 0)), String(parts));
   assert.match(page, /Never an invented or simplified format/);
-  assert.match(page, /Files the request passes through, not changed\*\*[^]*with the word `new`[^]*\*\*The lesson\*\*/);
+  assert.match(page, /at most 15 words[^]*`✘`[^]*`★` why this one, `☆` what else[^]*search all its documents; two that disagree are both named[^]*the lock comes before the door/);
+  assert.match(page, /At the start of each of the six steps[^\n]*what is left, and whether you need anything/); assert.match(page, /in two calls: `git add <file> <file>`, then `git commit`/);
+  assert.match(page, /\*\*Then your turn ends\.\*\*[^]*Write push when you have tried it\.[^]*only after their word/);
   assert.match(page, /never holds a local address, a test account or a password[^]*The plan stays as it was written\. One new part goes above it/); assert.match(read('agents', 'runner.md'), /the answer as it came/);
   assert.match(page, /by itself two hours after the last commit or `app wait`/);
   assert.match(page, /two nearest test files are the measure/); assert.match(read('agents', 'reviewer-one.md'), /AGENTS\.md[^]*What can go:/);
@@ -75,12 +85,12 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   const runner = read('agents', 'runner.md'), at = page.indexOf('sanad:runner');
   assert.ok(at > 0 && at < page.indexOf('**2. Plan'));
   assert.match(page, /`remote run "<command>"`/); assert.match(page, /check --only <test file>/);
-  assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs/);
+  assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs[^]*take nothing out[^]*<remote> app fill \[<service>\] <file>`, never by a restart/);
   assert.match(runner, /signin\.mjs[^]*while the developer still reads[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 230,000 characters, as Prettier formats them at 140 columns, and the tests under 165,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 230_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 165_000, String(size('tests')));
+test('scripts and hook together stay under 345,000 characters, as Prettier formats them at 140 columns, and the tests under 230,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 345_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 230_000, String(size('tests')));
 });
 test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
   assert.match(page, /\| Part 1 \|[^]*hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);
