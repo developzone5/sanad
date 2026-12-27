@@ -40,7 +40,7 @@ test('a language it does not know: it names the next step, tries the commands on
   await says(give(dir, '.', '--tests', 'node tool.mjs main.go {files}'), /1 test\(s\) ran[^]*Kept for the whole project/, 0);
   await says(check(dir), /check: passed[^]*1 test\(s\) ran[^]*own commands for it: node tool\.mjs main\.go \{files\}/, 0);
   commit(dir, 'main.go', 'broken\n');
-  await says(check(dir), /check: FAILED[^]*FAIL: main_test\.go/, 1);
+  await says(check(dir), /check: FAILED[^]* failed: [^\n]*\n {4}main_test\.go\n {4}whole output/, 1);
 });
 test('they answer for their part also when check knows the language, with the tests that belong to the change', async () => {
   const dir = newRepo({ files: { ...API, 'api/alone_test.py': 'def test_alone(): pass\n' } });
@@ -57,8 +57,8 @@ test('they answer for their part also when check knows the language, with the te
   const log = fs.readFileSync(path.join(stateDir(dir), 'run-' + path.basename(dir), 'test_api_.log'), 'utf8');
   assert.equal(log.trim(), '--- PASS: tests/test_app.py (0.00s)', 'only the test that names the change, as seen from the part');
   await says(check(dir, ['--only', 'api/tests/test_other.py']), /check: passed[^]* 1 test\(s\) ran/, 0);
-  await says(run('scripts/prove.mjs', ['api/app.py:2'], { cwd: dir }), /api\/app\.py:2-2 is proven/, 0);
-  await says(run('scripts/prove.mjs', ['api/app.py:3'], { cwd: dir }), /NOT PROVEN: every test still passes/, 1);
+  await says(run('scripts/prove.mjs', ['data', '--wide', 'api/app.py:2'], { cwd: dir }), /api\/app\.py:2-2 is proven/, 0);
+  await says(run('scripts/prove.mjs', ['data', '--wide', 'api/app.py:3'], { cwd: dir }), /NOT PROVEN: every test still passes/, 1);
 });
 test('the CI file changed, or a command no longer starts: it says so, and the session looks again', async () => {
   const dir = newRepo({ files: API });
@@ -150,7 +150,7 @@ test('containers: our own project name, no port, data in memory, one image for m
   await says(check(dir, [], env), /cannot start here: Docker is off on this PC\. Only the developer starts it/, 1);
 });
 test('prove: one set of containers for all its runs, and what a broken run leaves in the database proves nothing', async () => {
-  const { dir, folder, env, log } = inContainers(), prove = (wanted) => says(run('scripts/prove.mjs', ['api/app.py:2', 'api/app.py:3'], { cwd: dir, env }), wanted, 1);
+  const { dir, folder, env, log } = inContainers(), prove = (wanted) => says(run('scripts/prove.mjs', ['data', '--wide', 'api/app.py:2', 'api/app.py:3'], { cwd: dir, env }), wanted, 1);
   await says(check(dir, ['--commands', 'api', ...IN_DOCKER], env), /Kept/, 0); log();
   const both = /app\.py:2-2 is proven[^]*app\.py:3-3 NOT PROVEN: every test still passes/;
   await prove(both);

@@ -3,12 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { alive, attempt, readJson, sleep, win } from './lib.mjs';
+import { alive, attempt, readJson, sleep, win, writeJson } from './lib.mjs';
 
-/** Free memory in GB, and the share of the processor in use. Measured with one check of a server part in containers. */
-export const LIMITS = { fullThere: 4, busyThere: 0.85, freeHere: 8, busyHere: 0.5 };
+/** Free memory in GB, and the share of the processor in use. Measured with one check of a server part in containers. `spare` stays free. */
+export const LIMITS = { fullThere: 4, busyThere: 0.85, freeHere: 8, busyHere: 0.5, spare: 1 };
 
 const freeMemory = () => os.freemem() / 2 ** 30;
+/** The same on the second PC while a job waits there. The tests invent the number. */
+export const freeThere = () => JSON.parse(process.env.SANAD_ROOM ?? '{}').there?.free ?? freeMemory();
 /** The share of the processor in use, over half a second. */
 async function load() {
   const times = () => os.cpus().map((cpu) => [cpu.times.idle, Object.values(cpu.times).reduce((a, b) => a + b)]),
@@ -17,14 +19,43 @@ async function load() {
   const [idle, all] = times().reduce((sum, now, i) => sum.map((n, k) => n + now[k] - before[i][k]), [0, 0]);
   return all ? 1 - idle / all : 0;
 }
-/** Asked on the second PC. One check alone may use the whole processor, so its load counts only beside a job of another task. */
-export async function roomThere(home, owner) {
+/** The jobs on the second PC now, of every project. `home` is the folder of one of them. */
+export function jobsThere(home) {
   const list = (folder) => attempt(() => fs.readdirSync(folder), []),
     all = path.dirname(home),
     homes = list(all).map((name) => path.join(all, name)),
     jobs = homes.flatMap((folder) => list(folder + '/runs').map((name) => readJson(`${folder}/runs/${name}`)));
-  const others = jobs.some((job) => job && job.owner !== owner && alive(job.pid));
+  return jobs.filter((job) => job && alive(job.pid));
+}
+/** Asked on the second PC. One check alone may use the whole processor, so its load counts only beside a job of another task. */
+export async function roomThere(home, owner) {
+  const others = jobsThere(home).some((job) => job.owner !== owner);
   return { free: freeMemory(), load: others ? await load() : 0 };
+}
+/** Why a job waits for memory, or ''. It never waits when no other job is at work: nothing would change then. */
+export const tooFull = (free, need, others) =>
+  others && free < need + LIMITS.spare
+    ? `${gb(free)} there, and this kind of job took ${need.toFixed(1)} GB last time. It starts when another job ends`
+    : '';
+/**
+ * Measures what a job takes while it runs, for the next one of its kind. Beside other jobs nobody can say whose memory it is, so such a
+ * number is kept only when there is none yet. Gives the end of it.
+ */
+export function measure(file, kind, isAlone) {
+  const before = freeThere();
+  let least = before,
+    mixed = !isAlone();
+  const timer = setInterval(() => {
+    least = Math.min(least, freeThere());
+    mixed ||= !isAlone();
+  }, 2000);
+  return () => {
+    clearInterval(timer);
+    const needs = readJson(file) ?? {},
+      took = before - least;
+    if (/^run/.test(kind) && took < 0.5) return; // a small command waits for nobody, so nothing is kept about it
+    if (!mixed || !(kind in needs)) writeJson(file, { ...needs, [kind]: took });
+  };
 }
 export const roomHere = async () => ({ free: freeMemory(), load: await load() });
 

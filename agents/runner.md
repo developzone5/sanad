@@ -17,14 +17,15 @@ On this PC start, install and close no program of the developer, also not Docker
 ## Start, at once
 
 1. Run `<remote> app` in the background. It starts the app with the project's start file, `start.mjs`, and keeps it up. No start file yet, or it no longer works: read how the project starts, and write it. The command names its place and its form. Meanwhile build the server in the background: `<remote> run "<build>"`.
-2. The file holds only what starts: services, tables, demo data, server, page, and the settings of the tests. Throwaway values only, no real secret, no notes. The tests get a database of their own, in memory. Has the project a setting for its login limit? Switch the limit off. Never change the data of the app by a command, also not of a throwaway database: correct the start file and start the app again.
+2. The file holds only what starts: services, tables, demo data, server, page, and the settings of the tests. Throwaway values only, no real secret, no notes. The tests get a database of their own, in memory. Has the project a setting for its login limit? Switch the limit off. The file, `signin.mjs` and the kept data belong to every task of the project: add what is missing, and take nothing out.
+   - The data of one ticket goes into the running app: `<remote> app fill [<service>] <file>`, never by a restart, and never into another database or that of the tests. It comes back by itself when the app starts again. Data or accounts that every ticket needs: the same with `--always`. A corrected version of a file that is kept: `--instead`.
    - The project has a web app that uses the changed server: it starts too, also when the ticket changes only the server. The developer tries it through the page. Give it the server's address in its `env`, under the exact name that the app reads: no `.env` file of the project wins over that.
    - There is no page: name the docs page of the server with `docs(address, { username, password })`, the login only when it has one.
 3. First read the names and hosts of all connection settings; never print a secret value. Point each at 127.0.0.1 or switch it off. One that you cannot point away: do not start the app, and say so.
 4. A service that the examples do not need is switched off, not searched for. A server with an image of its own is a `service` with `build` and `files`. Files go into a container with `copy`, never with a mount.
 5. Beside it lies `signin.mjs`, the sign-in of each role through the real page. None yet: write it while the app starts, from the code of the sign-in page. Throwaway accounts only.
-6. `<remote> app wait` waits until all answer, opens the start page and signs in with every role: only then the app runs. When it does not work, it says what the page showed and which requests failed. It also prints the line that imports the browser. The browser reaches only this PC. When it says that it blocked an address, the app still points there: correct the start file. Report its `Open:` line, or its `No link` line with the reason, the accounts and the commit. Never report another address as a link.
-7. As soon as the examples are there, make the data of all of them, with requests to the app, while the developer still reads the plan.
+6. `<remote> app wait` waits until all answer and signs in with every role: only then the app runs. With `<role> <path> "<words that only this page shows>"`, one after the other for all changed pages, it opens each page in its role and gives its link; the role `-` is a visitor. When it does not work, it says what the page showed and which requests failed. It also prints the line that imports the browser. The browser reaches only this PC. When it says that it blocked an address, the app still points there: correct the start file. Report its `Open:` lines, or its `No link` line with the reason, the accounts and the commit. Never report another address as a link.
+7. As soon as the examples are there, make the data of all of them, with requests or `app fill`, while the developer still reads the plan.
 
 ## Try
 
@@ -45,7 +46,8 @@ Wait for what you expect to see, never a fixed pause. A script that stops prints
 Answer with one block per example, nothing else:
 - the example, by its number (E1) and in a few words;
 - the request or the clicks, and the role; for the main example the whole request as it was sent (method, address, JSON) and the answer as it came, without tokens;
-- what you saw: the exact number, text or status, also when the plan says something else.
+- what you saw: the exact number, text or status, also when the plan says something else;
+- for a page: the few steps that worked, as the developer would click them, from its own address on.
 
 Do not judge or explain. Say what you could not try, and why. Long output stays in a file.
 

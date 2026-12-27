@@ -4,7 +4,7 @@ import { describe, it as test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { amend, commit, form, guard, hookSays, id, lease, named, newRepo, oneOn, passed, plain, point, said, send, sh, temp, write } from './help.mjs';
+import { amend, commit, form, guard, hookSays, id, lease, named, newRepo, oneOn, passed, plain, point, run, said, send, sh, temp, write } from './help.mjs';
 import * as lib from '../scripts/lib.mjs';
 
 const pullRequest = (dir, base, kind, wanted) => { passed(dir); return hookSays(dir, `gh pr create --base ${base} --title "Fix late" --body "What changed"`, kind, wanted); };
@@ -26,6 +26,23 @@ function onMona() {
 }
 
 describe('the push that replaces a commit', { concurrency: 6 }, () => {
+test('however many branches origin has, the same number of git processes: on the lower branch, on the upper one, and at the push', async () => {
+  const counts = async (branches) => {
+    const dir = out(), trace = path.join(temp, `trace-${path.basename(dir)}`), first = id(dir);
+    sh(dir, 'switch', '-qc', 'fix/up'); commit(dir, 'up.js', 'x\n'); send(dir, 'fix/up'); const up = id(dir);
+    // A third of them stands somewhere else, a third on the lower commit, a third on the upper one.
+    const lines = Array.from({ length: branches }, (_, i) => `create refs/heads/team/${i} ${[id(dir, 'main'), first, up][i % 3]}\n`).join('');
+    lib.git(dir + '-origin.git', ['update-ref', '--stdin'], { input: lines }); sh(dir, 'fetch', '-q', 'origin'); amend(dir); passed(dir);
+    const count = async (work) => { fs.rmSync(trace, { force: true }); await work({ GIT_TRACE: trace }); return fs.readFileSync(trace, 'utf8').match(/ built-in: /g).length; },
+      shows = (env) => run('scripts/review.mjs', ['show'], { cwd: dir, env }),
+      input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: form(dir) }, cwd: dir }),
+      asks = async (env) => assert.match((await run('hooks/guard.mjs', [], { cwd: dir, env, input })).out, /"ask"[^]*Still built on the old version: team\/\d+ \(Dev\)/);
+    const got = [await count(shows), await count(asks)];
+    sh(dir, 'switch', '-q', 'fix/a'); return [...got, await count(shows)];
+  };
+  const [few, many] = await Promise.all([counts(9), counts(400)]);
+  assert.deepEqual(many, few);
+});
 test('it asks, and names what it replaces and which files differ', async () => {
   const dir = out(); amend(dir);
   await lease(dir, 'ask', /1 commit\(s\): better\. It replaces \w+ fix: two \(Dev\) on GitHub\. Files that differ between the old and the new version: none\. The check passed/);

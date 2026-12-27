@@ -2,8 +2,12 @@
 // remote.mjs: the second PC (git config sanad.remoteHost). When it answers, check, prove, the app and single commands run there,
 // in Sanad's own folder ~/sanad-2/<project>. Else they run here, and one line says so.
 const USAGE = `remote.mjs run "<command>"   one command on the last commit
-remote.mjs app   starts the app with the start file of the project, and keeps it up until this command ends
-remote.mjs app wait   brings the last commit to the running app, waits until it answers, and says its addresses`;
+remote.mjs app   starts the app with the start file of the project, and keeps it up until this command or its session ends
+remote.mjs app wait [<role> <path> "<words that only this page shows>"] ...   brings the last commit to the running app, waits until it
+   answers, signs in, opens each page in its role, and gives its link. The role - is a visitor who is not signed in
+remote.mjs app fill [<service>] <file> [--always] [--instead]   puts the data of this file into a throwaway database of the running app, without a
+   restart. It comes back when the app starts again; with --always for every task of this project.
+   --instead: it takes the place of other data that is kept under the same name`;
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -12,37 +16,65 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as lib from './lib.mjs';
 import * as own from './own.mjs';
-import { claim, fullHere, fullThere, roomHere } from './room.mjs';
+import { claim, freeThere, fullHere, fullThere, jobsThere, LIMITS, measure, roomHere, tooFull } from './room.mjs';
+import { timed } from './time.mjs';
 
 const { git, readJson, sleep, tryGit, win, writeJson } = lib,
   ME = fileURLToPath(import.meta.url),
   SSH = JSON.parse(process.env.SANAD_SSH ?? '["ssh"]'), // the tests put a stand-in here
   MARK = '\u0001sanad '; // before each answer, because a login there may print lines of its own
+const BEAT = 30_000; // how often this PC says over the open line that it is still here
 const LOCKS = { 'package-lock.json': 'npm ci', 'pnpm-lock.yaml': 'pnpm i --frozen-lockfile', 'yarn.lock': 'yarn --frozen-lockfile' };
 const commandOf = (args) => args[0].replace('{tools}', path.dirname(ME));
 
 // ---- This PC ----
 
-/** Runs one command there and gives all it printed. A `job` keeps the line open while it runs, and `answer` answers its one question. */
-function ssh(to, command, { input, job, answer, options = [], signal, show }) {
+/**
+ * Runs one command there and gives all it printed. A `job` keeps the line open while it runs, and `answer` answers its one question.
+ * `until` gets the way to end the job from here.
+ */
+function ssh(to, command, { input, job, answer, options = [], signal, show, until }) {
   const fixed = '-o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o ExitOnForwardFailure=yes'.split(' ');
   const line = spawn(SSH[0], [...SSH.slice(1), ...fixed, ...to.way, ...options, to.host, command], { windowsHide: true, signal });
   let said = '';
   line.stdout.setEncoding('utf8').on('data', (text) => {
-    said = show ? (said + text).slice(-1e6) : said + text;
-    show?.(text.replace(/\u0001sanad .*\n?/g, ''));
+    said = (said + text).slice(job?.kind === 'run' ? -1e6 : -1e9);
+    show?.(text);
     const asked = answer && said.includes(MARK) && said.endsWith('\n') && answerOf(said).known;
     if (!asked) return;
     line.stdin.write(JSON.stringify(answer(asked)) + '\n');
     answer = null;
   });
-  line.stderr.on('data', (text) => show?.(text));
+  line.stderr.on('data', (text) => job?.kind === 'run' && process.stdout.write(text));
   line.stdin.on('error', () => {});
   if (job) line.stdin.write(JSON.stringify(job) + '\n');
   else line.stdin.end(input);
-  return new Promise((done) => line.on('error', () => done('')).on('close', () => done(said)));
+  // A line that broke looks open from there. So this PC says again and again that it is still here.
+  const beat = job && setInterval(() => line.stdin.writable && line.stdin.write('\n'), BEAT);
+  until?.(() => line.stdin.end());
+  return new Promise((done) => line.on('error', () => done('')).on('close', () => done(said))).finally(() => clearInterval(beat));
 }
 const answerOf = (said) => (said.includes(MARK) ? JSON.parse(said.split(MARK).at(-1).split('\n')[0]) : null);
+/** Shows at once what a job says there: why it waits, all that a command prints, and each answer of a prove. */
+function showing(kind) {
+  let rest = '',
+    begun = false;
+  return (text) => {
+    rest += text;
+    for (let end; (end = rest.indexOf('\n') + 1);) {
+      const line = rest.slice(0, end),
+        [before, more] = line.split(MARK),
+        answer = more && JSON.parse(more);
+      rest = rest.slice(end);
+      if (kind !== 'check' && (begun || kind === 'run')) process.stdout.write(before);
+      if (answer?.began) begun = true;
+      if (answer?.wait) console.log(`${kind}: waits on the second PC: ${answer.wait}.`);
+    }
+    if (kind !== 'run' || rest.includes(MARK[0])) return;
+    process.stdout.write(rest); // a line that is not ready yet
+    rest = '';
+  };
+}
 
 /**
  * Sent there as text: makes our folder in the home folder, with an empty repository that the commits are sent to, writes this
@@ -94,6 +126,7 @@ async function reach(top) {
     if ((await ssh(to, 'echo sanad', { signal: AbortSignal.timeout(5000) })).includes('sanad')) break;
     to = null;
   }
+  writeJson(lib.secondFile(top), { off: !to, at: Date.now() }); // the guard reads it, and it holds no name and no address
   if (!to) throw new Error('the second PC does not answer');
   const folder = path.dirname(ME),
     tools = Object.fromEntries(fs.readdirSync(folder).map((name) => [name, lib.textOf(path.join(folder, name))])),
@@ -140,12 +173,14 @@ export async function elsewhere(kind, args, more = {}) {
     const { here, why, less } = kind === 'run' ? {} : await choose(top, to.room, more.fits);
     if (here) throw new Error(here);
     const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*']).match(/\w+$/gm);
-    const base = lib.baseOf(top),
+    const base = { ...lib.baseOf(top), into: lib.intoOf(top) },
       inState = (name) => path.join(lib.stateDir(top), name),
       kept = ['commands.json', `check-${lib.lastPassed(top, base.sha)}.json`].filter((name) => fs.existsSync(inState(name)));
-    if (kind === 'run') console.log('run: on the second PC, with the last commit. It ends there when this command ends here.');
+    if (kind === 'run' && !more.beside)
+      console.log('run: on the second PC, with the last commit. It ends there when this command ends here.');
     const said = await ssh(to, `node "${to.tool}" there`, {
-      show: kind !== 'run' ? null : (text) => process.stdout.write(text),
+      show: showing(kind),
+      until: more.until,
       options: (more.ports ?? []).flatMap(([, p]) => ['-L', `127.0.0.1:${p}:127.0.0.1:${p}`]),
       answer: (known) => bundleOf(top, known),
       job: {
@@ -171,9 +206,11 @@ export async function elsewhere(kind, args, more = {}) {
     const text = said.split(MARK).at(-2).replace(/^.*\n/, '').trim();
     if (answer.code === lib.MISSING_THERE) throw new Error('it cannot start there: ' + /cannot start here: (.*)/.exec(text)?.[1]);
     if (answer.result) writeJson(lib.checkFile(top, lib.treeOf(top, answer.commit)), answer.result);
-    console.log(`${text}\n(on the second PC, ${Math.round((Date.now() - start) / 1000)} s in all; ${why})`);
+    if (kind === 'check') console.log(text);
+    console.log(`(on the second PC, ${Math.round((Date.now() - start) / 1000)} s in all; ${why})`);
     return answer.code;
   } catch (e) {
+    if (more.ended) return 0; // its session is over: nothing starts here now
     console.log(`${kind}: runs on this PC, because ${e.message}.`);
     return null;
   }
@@ -183,15 +220,27 @@ export async function elsewhere(kind, args, more = {}) {
 
 /** One job there. It ends with its line, and then nothing it started stays behind. */
 async function there() {
-  const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator](),
-    next = async () => JSON.parse((await lines.next()).value),
-    job = await next(),
+  const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+  const next = async () => {
+    for (let line = ''; ; line = (await lines.next()).value) if (line.trim()) return JSON.parse(line); // an empty line only says: still here
+  };
+  const job = await next(),
     { home, kind, owner, commit } = job,
     record = `${home}/runs/${process.pid}.json`,
-    places = ['code', 'code-2', 'code-3'].map((name) => home + '/' + name); // one for each task at work
-  let child, code;
+    places = ['code', 'code-2', 'code-3'].map((name) => home + '/' + name), // one for each task at work
+    came = Date.now();
+  let child,
+    code,
+    ending = false;
   const tell = (answer) => new Promise((done) => process.stdout.write(MARK + JSON.stringify(answer) + '\n', done));
   const end = async () => {
+    if (ending) return;
+    ending = true;
+    if (child && job.start) {
+      // The tests of this task may still use the database of this app.
+      writeJson(record, { ...me, code, ending });
+      for (const start = Date.now(); mine().some(isTesting) && Date.now() - start < LONGEST;) await sleep(1000);
+    }
     child?.stdin.end(); // app.mjs takes its services down now
     for (const start = Date.now(); child && job.start && Date.now() - start < 30_000;) await sleep(100);
     if (child) {
@@ -203,10 +252,13 @@ async function there() {
     process.exit();
   };
   process.stdin.on('end', end);
+  let silent = 0; // a line can break without an end: ten minutes without a word is one
+  process.stdin.on('data', () => (silent = 0));
+  setInterval(() => ++silent > 20 && end(), BEAT).unref();
   process.stdout.on('error', () => {}); // the line is gone, and there is still something to take down
   const run = (program, args, shell) => {
     child = spawn(program, args, { cwd: path.join(code, job.folder), shell, detached: !win, windowsHide: true, stdio: ['pipe', 1, 1] });
-    if (!job.start) child.stdin.end();
+    if (!job.start) child.stdin.end(job.text);
     return new Promise((done) => child.on('close', (n) => done((child = null) ?? n ?? 1)));
   };
   /** The other jobs at work here. One that cannot be read is being written at this moment. */
@@ -228,13 +280,21 @@ async function there() {
       lib.attempt(() => fs.rmdirSync(lock));
     }
   };
+  /** What app.mjs says about the app in this folder, or null. Asked again and again, so it starts no git. */
+  const appIn = (folder) => lib.attempt(() => lib.running(path.join(lib.stateDir(folder), `app-${path.basename(folder)}.json`)), null),
+    isApp = (r) => r.app || (r.kind === 'run' && !!r.code && !!appIn(r.code)),
+    mine = () => others().filter((r) => r.owner === owner),
+    isTesting = (r) => /^(?:check|prove)$/.test(r.kind) && !r.first && !r.waits,
+    headOf = (folder) => lib.textOf(folder + '/.git/HEAD').trim(), // no branch is ever checked out here
+    /** It runs, with its accounts and its data, on the code that lies in its folder now. */
+    isReady = (r) => !r.first && !!headOf(r.code) && appIn(r.code)?.commit === headOf(r.code);
   /** The work folder for this job. None: it waits, because this task is at work on another commit in all that others leave. */
   const folderFor = (jobs) => {
     const mine = jobs.filter((r) => r.owner === owner),
       without = (some) => places.filter((place) => !some.some((r) => r.code === place)),
       others = jobs.filter((r) => r.owner !== owner),
       free = without([...others, ...mine.filter((r) => r.commit !== commit && (r.first || r.kind !== 'run'))]),
-      app = mine.find((r) => r.kind === 'run')?.code;
+      app = (mine.find((r) => r.app) ?? mine.find((r) => r.kind === 'run'))?.code;
     if (jobs.some((r) => !r.code)) return '';
     if (!without(others).length) throw new Error('three other tasks use the second PC');
     if (kind !== 'prove' && app && (kind === 'run' || free.includes(app))) return free.find((place) => place === app);
@@ -242,11 +302,59 @@ async function there() {
       best = [(p) => mine.some((r) => r.code === p), (p) => lib.textOf(p + '.txt') === owner, fs.existsSync, () => true];
     return best.map((fits) => rest.find((p) => fits(p))).find(Boolean) ?? free[0];
   };
+  /**
+   * The order of one task: the app has followed the commit, then its check, then its prove, and no new app while the tests use the
+   * database of the old one. Then the memory, for all tasks. Gives what this job waits for, or ''.
+   */
+  const waitsFor = () => {
+    const app = mine().find((r) => isApp(r) && !r.ending),
+      long = Date.now() - came > LONGEST; // whatever happened there: no job waits forever
+    if (job.start && mine().some((r) => r.ending || isTesting(r))) return long ? '' : 'the tests of this task still use the app before it';
+    if (kind !== 'run') {
+      if (app && !isReady(app) && !long) return 'first the app of this task is ready on its last commit';
+      const same = (which) => mine().some((r) => r.kind === which && r.commit === commit && (which === 'check' || isTesting(r)));
+      if (kind === 'prove' && same('check')) return 'first the check of the same commit';
+      if (kind === 'check' && same('prove')) return 'a prove of the same commit is at work';
+    }
+    if (job.quick) return '';
+    const busy = jobsThere(home).some(
+        (r) => r.pid !== process.pid && !r.first && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r))),
+      ),
+      need = readJson(needs)?.[key] ?? (job.start || kind !== 'run' ? LIMITS.fullThere - LIMITS.spare : 0);
+    return long ? '' : tooFull(freeThere(), need, busy);
+  };
+  /** Waits for its turn, and says once why. */
+  const turn = async () => {
+    for (let said = ''; ; await sleep(1000)) {
+      const why = await alone(() => {
+        const wait = waitsFor();
+        writeJson(record, { ...me, code, waits: wait });
+        return wait;
+      });
+      if (!why) return;
+      const text = why.replace(/[\d.]+/g, '');
+      if (text !== said) await tell({ wait: why });
+      said = text;
+    }
+  };
   Object.assign(process.env, { SANAD_THERE: '1', SANAD_STATE: home + '/state', SANAD_BASE: JSON.stringify(job.base) });
   if (job.less) process.env.SANAD_LESS = '1';
   fs.mkdirSync(home + '/runs', { recursive: true });
+  const me = { pid: process.pid, owner, commit, kind, app: !!job.start },
+    needs = home + '/state/needs.json',
+    key = job.start ? 'app' : kind === 'run' ? 'run ' + createHash('sha256').update(job.args[0]).digest('hex').slice(0, 12) : kind;
+  if (job.beside) {
+    // It only speaks with the running app: no new commit, and no wait.
+    code = mine().find((r) => isApp(r) && !r.ending && !r.first)?.code;
+    if (code) await tell({ code: await run(commandOf(job.args), [], true) });
+    else {
+      console.log('app: none runs for this task.');
+      await tell({ code: 1 });
+    }
+    return end();
+  }
   try {
-    const me = { pid: process.pid, owner, commit, kind };
+    own.sweepApps(); // what an app left behind whose session is over
     let before; // the jobs that were there first
     const take = () => {
       code = folderFor((before = others()));
@@ -258,8 +366,7 @@ async function there() {
     // One of them makes the copy in this folder now: this one waits for it.
     const makers = before.filter((r) => r.code === code && r.first).map((r) => r.pid);
     while (await alone(() => others().some((r) => r.first && makers.includes(r.pid)))) await sleep(500);
-    const mine = (await alone(others)).filter((r) => r.owner === owner && !r.first);
-    job.shared = mine.some((r) => r.code === code && r.kind !== 'run');
+    job.shared = (await alone(mine)).some((r) => !r.first && r.code === code && r.kind !== 'run');
     // All work folders take their commits from the one repository, so nothing is sent twice.
     const commits = home + '/commits.git',
       sent = code + '.bundle';
@@ -270,26 +377,61 @@ async function there() {
       git(commits, ['fetch', '-q', '-f', sent, `HEAD:refs/heads/${path.basename(code)}`]);
       fs.rmSync(sent);
     }
-    if (fs.existsSync(code)) git(code, ['fetch', '-q', 'origin']);
-    else git(home, ['clone', '-q', '--no-checkout', commits, code]);
+    /** Brings the commit into a work folder. */
+    const bring = async (folder) => {
+      if (fs.existsSync(folder)) git(folder, ['fetch', '-q', 'origin']);
+      else git(home, ['clone', '-q', '--no-checkout', commits, folder]);
+      await prepare(job, folder);
+    };
     // The running app of this task gives the tests their settings, also from another folder.
-    if (kind !== 'run') for (const r of mine) Object.assign(process.env, lib.appOf(r.code)?.tests);
-    const lost = job.names?.find((name) => !process.env[name]);
-    if (lost) throw new Error(`the setting ${lost} is only set here`);
-    await prepare(job, code);
-    await alone(() => writeJson(record, { ...me, code }));
+    const settings = () => {
+      if (kind !== 'run') for (const r of mine()) Object.assign(process.env, r.code && appIn(r.code)?.tests);
+      const lost = job.names?.find((name) => !process.env[name]);
+      if (lost) throw new Error(`the setting ${lost} is only set here`);
+    };
+    if (!mine().some(isApp)) settings();
+    await bring(code);
+    if (kind === 'prove') {
+      // Its check may be on the way: both are started in one message. Without one, the prove brings the commit to the app.
+      writeJson(record, { ...me, code, waits: true });
+      while (Date.now() - came < 5000) await sleep(200);
+      const place = await alone(() => {
+        const app = mine().find((r) => isApp(r) && !r.ending && !r.first),
+          inUse = mine().some((r) => r.kind === 'check' || (r.code === app?.code && r.kind !== 'run'));
+        if (!app || inUse || headOf(app.code) === commit) return '';
+        writeJson(record, { ...me, code: app.code, first: true });
+        return app.code;
+      });
+      if (place) await bring(place);
+    }
+    await turn();
+    settings();
   } catch (e) {
     await tell({ here: e.message });
     return end();
   }
   const began = Date.now();
   await tell({ began });
+  const measured = job.quick
+    ? () => {}
+    : measure(
+        needs,
+        key,
+        () => !jobsThere(home).some((r) => r.pid !== process.pid && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r)))),
+      );
+  if (job.start) appIsUp(() => appIn(code)?.commit).then(measured);
   const exit = await (kind === 'run'
     ? run(commandOf(job.args), [], true)
     : run(process.execPath, [path.join(path.dirname(ME), kind + '.mjs'), ...job.args], false));
+  if (!job.start) measured();
   const result = kind === 'check' && readJson(lib.checkFile(code, lib.treeOf(code)));
   await tell({ code: exit, commit, result: result?.at >= began ? result : null });
   end();
+}
+const LONGEST = JSON.parse(process.env.SANAD_ROOM ?? '{}').there?.longest ?? 20 * 60_000; // no job waits longer, whatever it waits for
+/** What an app takes is known when it is up. */
+async function appIsUp(commit) {
+  for (const end = Date.now() + LONGEST; !commit() && Date.now() < end;) await sleep(2000);
 }
 
 const PYTHON = /^(?:python3?|py|uv|poetry|uvicorn|gunicorn|celery|flask|alembic|pytest) |^\S*\.venv\b/,
@@ -334,7 +476,7 @@ function needsOfFiles(code, parts, touched, args) {
 }
 
 /** Puts exactly the sent code into the work folder. Throws when something that this run needs is missing there. */
-async function prepare({ home, kind, commit, base, eol, kept, args, folder, start = '', shared }, code) {
+async function prepare({ home, kind, commit, base, eol, kept, args, folder, start = '', data, shared }, code) {
   const lacks = (command) => spawnSync(command, { cwd: code, shell: true, windowsHide: true, stdio: 'ignore' }).status !== 0;
   const exact = () => {
     // A check or prove of this commit is at work here: what is not committed belongs to it.
@@ -350,8 +492,10 @@ async function prepare({ home, kind, commit, base, eol, kept, args, folder, star
   for (const name of Object.keys(kept)) writeJson(path.join(lib.stateDir(code), name), kept[name]);
   const startFile = path.join(lib.stateDir(code), 'start.mjs');
   if (start) fs.writeFileSync(startFile, start);
+  if (start) writeJson(lib.dataFile(code), data);
 
-  const tracked = git(code, ['ls-files']).split('\n'),
+  const blobs = new Map(lib.linesOf(code, ['ls-files', '-s']).map((line) => [line.slice(line.indexOf('\t') + 1), line.split(' ')[1]])),
+    tracked = [...blobs.keys()],
     touched = git(code, ['diff', '--name-only', base.sha, commit]).split('\n');
   if (args[0] === '--try') touched.push(...tracked.filter((f) => f.startsWith(args[1] === '.' ? '' : args[1])));
   const needs =
@@ -360,7 +504,7 @@ async function prepare({ home, kind, commit, base, eol, kept, args, folder, star
       : needsOfFiles(code, kept['commands.json'] ?? {}, touched, args);
   if (needs.net && lacks('dotnet --version')) throw new Error('no .NET there fits this project');
   if (needs.docker && lacks('docker info')) throw new Error('Docker does not run there');
-  await pythonPackages(code, tracked, needs.python);
+  await pythonPackages(code, blobs, needs.python);
   if (needs.files?.some((f) => /\.py$/.test(f) && fs.existsSync(`${code}/${f}`) && !hasVenv(code, f)))
     throw new Error('its Python packages are not there');
   for (const lock of tracked) {
@@ -379,7 +523,7 @@ async function prepare({ home, kind, commit, base, eol, kept, args, folder, star
       if (lacks(manager + ' --version') && (await lib.runToLog(`npm i --prefix "${own}" ${version}`, { cwd: own, log: own + '.log' })).code)
         throw new Error(manager + ' is not there');
     }
-    const id = git(code, ['rev-parse', 'HEAD:' + lock]);
+    const id = blobs.get(lock);
     if (lib.textOf(stamp) === id) continue;
     if ((await lib.runToLog(install, { cwd: `${code}/${dir}`, log: code + '-packages.log' })).code)
       throw new Error(`the packages of ${dir} cannot be installed there`);
@@ -395,19 +539,19 @@ const hasVenv = (code, file) => {
   return fs.existsSync(`${code}/${dir}/.venv`) || (dir !== '.' && hasVenv(code, dir));
 };
 /** A .venv for each Python part that is needed, from its lock or requirements file. Again only when that file changes. */
-async function pythonPackages(code, tracked, needed) {
+async function pythonPackages(code, blobs, needed) {
   const exclude = code + '/.git/info/exclude',
     said = lib.textOf(exclude);
   if (!said.includes('.venv')) fs.writeFileSync(exclude, said + '\n.venv/\n');
   const NEEDS = /^(?:uv\.lock|poetry\.lock|(?:(?:dev|test)-)?requirements(?:[-_.](?:dev|tests?|local|ci))?\.txt)$/,
     homes = Object.groupBy(
-      tracked.filter((f) => NEEDS.test(path.posix.basename(f))),
+      [...blobs.keys()].filter((f) => NEEDS.test(path.posix.basename(f))),
       (f) => path.posix.dirname(f),
     );
   for (const [dir, needs] of Object.entries(homes)) {
     const cwd = `${code}/${dir}`,
       stamp = cwd + '/.venv/.sanad',
-      id = needs.map((f) => git(code, ['rev-parse', 'HEAD:' + f]).trim()).join();
+      id = needs.map((f) => blobs.get(f)).join();
     if (!needed(dir) || lib.textOf(stamp) === id) continue;
     fs.mkdirSync(cwd + '/.venv', { recursive: true });
     fs.writeFileSync(stamp, 'begun');
@@ -426,35 +570,97 @@ async function pythonPackages(code, tracked, needed) {
   }
 }
 
+/** Gives a way to end the app when the session that started it is gone. Claude Code names its own process. */
+function untilSessionEnds(more) {
+  const session = Number(process.env.CLAUDE_PID);
+  return (stop) => {
+    const watch = setInterval(() => {
+      if (!session || lib.alive(session)) return;
+      clearInterval(watch);
+      console.log('app: stops, because its session is over');
+      more.ended = true;
+      stop();
+    }, 3000).unref();
+  };
+}
+
+/** `app fill`: the service (or '' for the only one), the file, and whether every task of the project needs it. */
+function fillOf(args, top) {
+  const always = args.includes('--always'),
+    words = args.filter((a) => !/^--(?:always|instead)$/.test(a)),
+    [service, file] = words.length > 1 ? words : ['', words[0]];
+  if (!file || words.length > 2 || !/^\w*$/.test(service)) throw new Error(USAGE);
+  const text = lib.textOf(path.resolve(file));
+  if (!text.trim()) throw new Error(`${file} is not there, or it is empty`);
+  const hash = (it) => createHash('sha256').update(it).digest('hex').slice(0, 10),
+    base = path.basename(file),
+    plain = base.replace(/[^\w.-]/g, '_'),
+    inside = path.relative(top, path.resolve(file)).replaceAll('\\', '/'), // a file of the project is the same one in each of its folders
+    place = hash(/^\.\.|^\/|:/.test(inside) ? path.resolve(file) : inside),
+    it = { always, service, name: plain === base ? base : `${hash(base)}-${plain}`, place, text };
+  // The corrected file of a later task lies elsewhere, and so does another file with the same name. Only the caller knows which it is.
+  if (!args.includes('--instead') && lib.isTaken(top, it))
+    throw new Error(
+      `nothing is filled in: other data is kept as ${base}, from another folder. This is the corrected file: add --instead. It is something else: give the file another name`,
+    );
+  return it;
+}
+/** `app wait`: the pages that the developer will open, each with its role and the words that only it shows. */
+function pagesOf(words) {
+  const pages = [];
+  for (let i = 0; i < words.length; i += 3) pages.push({ role: words[i], path: words[i + 1], shows: words[i + 2] });
+  const wrong = pages.find((page) => !/^\//.test(page.path ?? '') || !/[\p{L}\p{N}]/u.test(page.shows ?? ''));
+  if (wrong) throw new Error(`a page to open needs three things: <role> <path that begins with /> "<words that only this page shows>"`);
+  return pages;
+}
+
 async function main([kind, ...args]) {
   if (kind === 'there') return there();
   const more = {},
     top = lib.topOf(process.cwd()),
     tree = lib.treeOf(top),
-    wait = kind === 'app' && args.join() === 'wait';
-  if (wait || (kind === 'app' && !args.length)) {
+    act = kind === 'app' ? (args.shift() ?? 'start') : '';
+  let pages, fill;
+  if (kind === 'app') {
     const file = path.join(lib.stateDir(top), 'start.mjs');
     if (!fs.existsSync(file))
       throw new Error(`no start file yet for this project. Write ${file}. Its form stands in ${lib.ROOT}/README.md`);
-    if (!args.length) {
+    if (act === 'start') {
       more.start = lib.textOf(file);
+      more.data = lib.allData(top);
+      more.until = untilSessionEnds(more);
       let port = 20_000 + Math.floor(Math.random() * 20_000); // two apps at once do not meet
       more.ports = (/^\/\/ ports: (.*)/m.exec(more.start)?.[1].match(/\w+/g) ?? []).map((name) => [name, port++]);
-    }
-    args = [[`node "{tools}/app.mjs"`, ...args, ...(more.ports ?? []).map((p) => p.join('='))].join(' ')];
+      args = more.ports.map((p) => p.join('='));
+    } else if (act === 'wait') {
+      pages = pagesOf(args);
+      more.quick = true;
+      args = [act];
+    } else if (act === 'fill') {
+      fill = fillOf(args, top);
+      Object.assign(more, { beside: true, text: fill.text });
+      args = [act, fill.name, fill.service];
+    } else throw new Error(USAGE);
+    args = [['node "{tools}/app.mjs"', ...args].join(' ')];
   } else if (kind !== 'run' || args.length !== 1) throw new Error(USAGE);
-  let code = await elsewhere('run', args, more);
+  // An app that runs here is asked here, also when the second PC answers again.
+  let code = act && act !== 'start' && lib.appOf(top) ? null : await elsewhere('run', args, more);
   if (code === null) {
     if (needsOf(args[0], more.start).docker && !own.dockerRuns()) throw new Error(own.DOCKER_OFF);
-    const child = spawn(commandOf(args), { shell: true, stdio: [more.start ? 'pipe' : 'inherit', 'inherit', 'inherit'] });
+    if (more.start) writeJson(lib.dataFile(top), more.data);
+    const mine = more.start || fill,
+      child = spawn(commandOf(args), { shell: true, stdio: [mine ? 'pipe' : 'inherit', 'inherit', 'inherit'] });
+    if (fill) child.stdin.end(fill.text);
+    more.until?.(() => child.stdin.end());
     code = await new Promise((done) => child.on('close', (n) => done(n ?? 1)));
   }
-  if (!wait || code) return code;
+  if (fill && !code) lib.keepForLater(top, { service: fill.service, name: fill.name, place: fill.place, text: fill.text }, fill.always);
+  if (act !== 'wait' || code) return code;
   // The browser is always on this PC, also when the app is not.
   const { ready } = await import('./browser.mjs'),
     said = more.said ?? lib.appOf(top).said.join('\n'),
     line = (name) => lib.parse(new RegExp(`^${name}: (.*)`, 'm').exec(said)?.[1]);
-  return ready(line('ports'), line('docs'), tree);
+  return ready(line('ports'), line('docs'), tree, pages);
 }
 
-lib.start('remote', import.meta.url, main);
+lib.start('remote', import.meta.url, (args) => (args[0] === 'there' ? main(args) : timed('remote', main)(args)));

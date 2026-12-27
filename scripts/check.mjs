@@ -13,16 +13,32 @@ import os from 'node:os';
 import path from 'node:path';
 import * as lib from './lib.mjs';
 import * as own from './own.mjs';
+import { ciFor, reasons } from './ci.mjs';
+import { copyOf } from './copy.mjs';
 import { elsewhere } from './remote.mjs';
+import { failuresOf, namesOf, resultOf } from './results.mjs';
 import { useHalf } from './room.mjs';
+import { timed } from './time.mjs';
 
-const { dirty, git, q, readJson, stateDir, win } = lib,
+const { dirty, git, JS, q, readJson, stateDir, win } = lib,
   { cannotStart, nextStep } = own;
-const MANY = 60; // more test files than this: the nearest run, the rest is left to CI
+const MANY = 60; // more test files than this: the nearest run first, and the rest only when CI does not run it
+/** Groups of files that fit into one command: Windows takes about 8,000 characters. */
+function groupsOf(files) {
+  const groups = [];
+  let size = Infinity;
+  for (const f of files) {
+    if ((size += f.length + 3) > 5000) {
+      groups.push([]);
+      size = f.length;
+    }
+    groups.at(-1).push(f);
+  }
+  return groups;
+}
 const list = (files) => (files.length > MANY ? '.' : files.map(q).join(' '));
 export const PROSE = /\.(?:md|txt|rst|adoc|png|jpe?g|gif|svg|webp|ico|pdf)$|(^|\/)(?:LICENSE|\.git\w+|\.editorconfig)$/i;
-const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/,
-  NET = /\.(?:cs|fs|razor|cshtml|csproj|fsproj|props|targets|slnx?)$/,
+const NET = /\.(?:cs|fs|razor|cshtml|csproj|fsproj|props|targets|slnx?)$/,
   PY = /\.py$/;
 export const sameKind = (a, b) => [JS, NET, PY].some((kind) => kind.test(a) && kind.test(b));
 const OTHER = /\.(?:go|rs|java|kt|swift|php|rb|dart|scala|c|cc|cpp|h|ex|exs)$/;
@@ -39,8 +55,9 @@ const declared = (text) =>
 /**
  * The commands that prove a change of these files. Jobs of one lane run in order; lanes run side by side.
  * `parts` holds the project's own commands. Null: only choose the tests, whatever is installed here.
+ * `alone`: only these files, not what uses them. `why(file)`: why CI does not run a test file, or ''. Then all such files run here.
  */
-export function planFor(top, changed, alone = false, parts = own.partsOf(top)) {
+export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why } = {}) {
   const known = parts ?? {},
     inPart = Map.groupBy(changed, (f) => own.partOf(known, f)),
     all = changed;
@@ -67,7 +84,8 @@ export function planFor(top, changed, alone = false, parts = own.partsOf(top)) {
     tracked: git(top, ['ls-files', '-z']).split('\0').filter(Boolean),
     lanes: [],
     tests: [],
-    left: [],
+    left: [], // to CI
+    rest: [], // those that CI does not run
     missing: [],
     server: [],
     unknown: changed.filter((f) => OTHER.test(f)),
@@ -75,16 +93,33 @@ export function planFor(top, changed, alone = false, parts = own.partsOf(top)) {
     ownTests: [],
     bare: !parts,
   };
-  plan.add = (dir, kind, cmd) => plan.lanes.push([{ kind, cmd, cwd: path.join(top, dir), folder: dir, name: `${kind} ${dir}`.trim() }]);
-  /** The tests of the change. Too many: the changed ones and those named after a changed class or file. */
+  /** One lane of its own. Several groups of tests run one after the other in it. */
+  plan.add = (dir, kind, cmd, groups = [undefined]) =>
+    plan.lanes.push(
+      groups.map((files, i) => ({
+        kind,
+        cmd: files ? cmd(files) : cmd,
+        cwd: path.join(top, dir),
+        folder: dir,
+        name: `${kind} ${dir}`.trim() + (i ? ` ${i + 1}` : ''),
+        files,
+      })),
+    );
+  /**
+   * The tests of the change, as groups that run one after the other. Too many: first the changed ones and those named after a changed
+   * class or file, then the rest that CI does not run.
+   */
   plan.choose = (near, files) => {
     if (alone) near = near.filter((f) => files.includes(f));
     const names = files.filter((f) => !isTest(f)).map((f) => stem(f).toLowerCase()),
       named = near.filter((f) => files.includes(f) || names.some((n) => stem(f).toLowerCase().startsWith(n)));
     const run = near.length <= MANY ? near : named.length ? named : near.slice(0, MANY);
-    plan.left.push(...near.filter((f) => !run.includes(f)));
-    plan.tests.push(...run);
-    return run.filter(has);
+    const others = near.filter((f) => !run.includes(f)),
+      rest = why ? others.filter((f) => why(f)) : [];
+    plan.left.push(...others.filter((f) => !rest.includes(f)));
+    plan.rest.push(...rest);
+    plan.tests.push(...run, ...rest);
+    return [run.filter(has), ...groupsOf(rest.filter(has))].filter((group) => group.length);
   };
   const each = (type, home, what) => {
     const mine = changed.filter((f) => type.test(f) && !E2E.test(f));
@@ -111,9 +146,10 @@ export function planFor(top, changed, alone = false, parts = own.partsOf(top)) {
     if (!files.length) continue;
     let tests = [];
     if (part.tests) {
-      const chosen = planFor(top, files, alone, null); // as for any other project of this kind
-      for (const list of ['tests', 'left', 'server']) plan[list].push(...chosen[list]);
-      tests = [...new Set(chosen.tests)].filter(has);
+      const chosen = planFor(top, files, { alone, parts: null, why }); // as for any other project of this kind
+      for (const list of ['tests', 'left', 'rest', 'server']) plan[list].push(...chosen[list]);
+      const nearest = [...new Set(chosen.tests)].filter((f) => has(f) && !chosen.rest.includes(f));
+      tests = [nearest, ...groupsOf([...new Set(chosen.rest)].filter(has))];
       plan.ownTests.push(part.tests);
     }
     plan.lanes.push(...own.jobsOf(top, folder, part, tests));
@@ -170,8 +206,8 @@ function node(plan, dir, files) {
     wave = code.filter((f) => !seen.has(f) && from.test(read(f)));
     wave.forEach((f) => seen.add(f));
   }
-  const chosen = plan.choose([...seen].filter(isTest), files),
-    run = chosen.map((f) => q(rel(f))).join(' '),
+  const groups = plan.choose([...seen].filter(isTest), files),
+    names = (some) => some.map((f) => q(rel(f))).join(' '),
     test = scripts.test ?? '';
   const how = bin('vitest')
     ? `${bin('vitest')} run --reporter=verbose`
@@ -180,7 +216,8 @@ function node(plan, dir, files) {
       : /\bnode\b.*--test\b/.test(test)
         ? `node ${(test.match(/(?:--import|--require|-r)[ =]\S+/g) ?? []).join(' ')} --test --test-reporter=tap`
         : '';
-  if (run && (how || test)) add('test', how ? `${how} ${run}` : `${pm} test`);
+  if (groups.length && how) plan.add(dir, 'test', (some) => `${how} ${names(some)}`, groups);
+  else if (groups.length && test) plan.add(dir, 'test', () => `${pm} test`, [groups.flat()]); // it takes no names, and runs them all
 }
 
 function dotnet(plan, _, files) {
@@ -215,25 +252,27 @@ function dotnet(plan, _, files) {
   const covered = new Set(suites); // what the test projects build along with them
   for (const x of covered) for (const r of refs.get(x) ?? []) covered.add(r);
   const lane = [],
-    job = (kind, x, cmd) => lane.push({ kind, name: `${kind} ${stem(x)}`, cwd: top, cmd: `dotnet ${cmd}` });
+    job = (kind, x, cmd, more) => lane.push({ kind, name: `${kind} ${stem(x)}`, cwd: top, cmd: `dotnet ${cmd}`, ...more });
   for (const x of [...suites, ...[...touched].filter((t) => !covered.has(t))]) job('build', x, `build ${q(x)} -c Release -nologo -v m`); // not Debug: the running app locks its files there
   for (const s of suites) {
     const own = tracked.filter((f) => f.startsWith(dirOf(s)) && hasTests(f));
-    const near = own.filter((f) => files.includes(f) || about.test(read(f)) || routes.some((r) => read(f).toLowerCase().includes(r))),
-      run = plan.choose(near, files);
-    const classes = new Set(
-      run.flatMap((f) => {
-        const all = declared(read(f)),
-          tests = all.filter((c) => /Tests?|Specs?|Should/.test(c));
-        return tests.length ? tests : all;
-      }),
-    );
-    if (run.length)
-      job(
-        'test',
-        s,
-        `test ${q(s)} -c Release --no-build -nologo --filter ${q([...classes].map((c) => 'FullyQualifiedName~' + c).join('|'))} --logger ${q('console;verbosity=normal')}`,
+    const near = own.filter((f) => files.includes(f) || about.test(read(f)) || routes.some((r) => read(f).toLowerCase().includes(r)));
+    for (const [i, run] of plan.choose(near, files).entries()) {
+      const classes = new Set(
+        run.flatMap((f) => {
+          const all = declared(read(f)),
+            tests = all.filter((c) => /Tests?|Specs?|Should/.test(c));
+          return tests.length ? tests : all;
+        }),
       );
+      for (const [k, some] of groupsOf([...classes].map((c) => 'FullyQualifiedName~' + c)).entries())
+        job(
+          'test',
+          s,
+          `test ${q(s)} -c Release --no-build -nologo --filter ${q(some.join('|'))} --logger ${q('console;verbosity=normal')}`,
+          { files: run, ...((i || k) && { name: `test ${stem(s)} ${[i + 1, ...(k ? [k + 1] : [])].join('.')}` }) },
+        );
+    }
   }
   plan.lanes.push(lane);
 }
@@ -250,49 +289,12 @@ function python(plan, dir, files) {
   plan.server.push(...files);
   if ((/\bruff\b/.test(config) || has(dir + 'ruff.toml')) && alive.length) plan.add(dir, 'lint', `${py} -m ruff check ${list(alive)}`);
   if ((/\bmypy\b/.test(config) || has(dir + 'mypy.ini')) && alive.length) plan.add(dir, 'types', `${py} -m mypy ${list(alive)}`);
-  const run = plan
-    .choose(
-      near(plan, dir, files, (f) => PY.test(f)),
-      files,
-    )
-    .map((f) => q(rel(f)));
-  if (run.length) plan.add(dir, 'test', `${py} -m pytest -q -rs ${run.join(' ')}`);
-}
-
-/** What the output of a test tool says: how many ran, and which were skipped, and why. */
-export function resultOf({ text, code, cmd }) {
-  const TOTALS =
-      /^(?:\s*Tests:?\s+\d.*|=*\s*\d+ (?:passed|failed|skipped|errors?)\b.*\bin [\d.]+.*|# (?:pass|fail|skipped|todo) \d+| *(?:Passed|Failed|Skipped): +\d+|(?:Passed|Failed|Skipped)! .*|Ran \d+ tests? in .*|(?:OK|FAILED) \(.*\)|test result: .*|\s+\d+ (?:passing|failing|pending)\b.*)\s*$/gm,
-    totals = (text.match(TOTALS) ?? []).join('\n');
-  const count = (words, from = totals) =>
-    [...from.matchAll(new RegExp(`(\\d+) (?:${words})|(?:${words})[:=]? *(\\d+)`, 'gi'))].reduce((n, m) => n + Number(m[1] ?? m[2]), 0);
-  const reasonOf = (name) => {
-    const next = text.split(name + ' [SKIP]')[1]?.split('\n')[1]; // xUnit says it on the next line
-    return next ? ` (${next.replace(/^\[.*?\]/, '').trim()})` : '';
-  };
-  const SKIPPED =
-      /^\s*(?:ok \d+ - (.*? # (?:SKIP|TODO)\b.*)|SKIPPED \[\d+\] (.*)|[↓○] (?:skipped |todo )?(.*)|Skipped (.*?) \[.*|--- SKIP: (\S+).*)$/gm,
-    skips = [...text.matchAll(SKIPPED)].map((m) => (m[1] ?? m[2] ?? m[3] ?? m[5] ?? m[4] + reasonOf(m[4])).trim()),
-    skipped = [...new Set(skips)];
-  let n = count('skipped|todo|pending|ignored'),
-    failed = count('failed|fail'),
-    ran = count('passed|pass|ran') + failed;
-  if (!ran) {
-    // Go names each test. Others say how many there were, and then how many of them went wrong: the last such line counts.
-    const go = (word) => text.match(new RegExp(`^\\s*--- ${word}: `, 'gm'))?.length ?? 0,
-      ALL =
-        /^\W*(?:\w+\W+)?(?:Tests run: |Tests: |OK \(|Executed )?(\d+)(?: (?:tests?|examples?|specs?)(?:,| completed)|, (?:Failures|Assertions)).*$/gm,
-      [line = '', all] = [...text.matchAll(ALL)].at(-1) ?? [];
-    failed = go('FAIL') + count('failures?|failed|errors?', line);
-    n ||= count('pending|skipped|ignored', line);
-    ran = go('PASS') + go('FAIL') + Math.max(0, Number(all ?? 0) - n);
-  }
-  // A run that names no test ran none, whatever its exit code says.
-  return {
-    ran,
-    code: code || Number(failed > 0),
-    skipped: skipped.length || !n ? skipped : [`${n} of \`${cmd.slice(0, 80)}\``],
-  };
+  const groups = plan.choose(
+    near(plan, dir, files, (f) => PY.test(f)),
+    files,
+  );
+  // The end of its output names each failed and each skipped test, with the reason.
+  if (groups.length) plan.add(dir, 'test', (some) => `${py} -m pytest -q -rfEs ${some.map((f) => q(rel(f))).join(' ')}`, groups);
 }
 
 /** Can this PC do what these files need? Asked before it takes a job from a full second PC. */
@@ -349,26 +351,27 @@ function usesDatabase({ tracked, read, tests }) {
     names = any(fixtures.flatMap((f) => [...declared(read(f)), stem(f)]));
   return tests.some((f) => REAL_DB.test(read(f)) || names.test(read(f)));
 }
-/** Those of the tests that the project's CI does not run, each with the reason. */
-export function notInCi({ tracked, read }, tests) {
-  const files = tracked.filter((f) => own.CI_FILE.test(f)),
-    ci = files.map(read).join('\n');
-  if (!/\b(?:test|pytest|vitest|jest)\b/.test(ci)) return tests.length ? ['all of them: no CI file here runs tests'] : [];
-  const leaves = [...ci.matchAll(/Category!=(\w+)/g)].map((m) => m[1]);
-  return tests.flatMap((f) => {
-    const category = leaves.find((c) => new RegExp(`Category"?\\s*[,(]\\s*"${c}"`).test(read(f)));
-    const reads = read(f).match(new RegExp(lib.READS, 'g')) ?? [],
-      gate = reads.map((r) => r.match(/\w+$/)[0]).find((n) => !/^(?:CI|NODE_ENV|HOME|PATH|TE?MP)$/.test(n) && !ci.includes(n));
-    const why = category ? `leaves out ${category}` : gate && `does not set ${gate}`;
-    return why ? [`${f} (CI ${why})`] : [];
+/** The first of these files whose code changed, not only its texts and comments. One git for all of them. */
+function logicChanged(top, sha, files) {
+  if (!files.length) return undefined;
+  const parts = git(top, [
+      '-c',
+      'core.quotePath=false',
+      'diff',
+      '--no-renames',
+      '--no-color',
+      '--no-ext-diff',
+      '--src-prefix=a/',
+      '--dst-prefix=b/',
+      '-U0',
+      sha,
+    ]).split(/^diff --git /m),
+    bare = (l) => l.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*|^\s*[#*].*|\s+/g, '');
+  return files.find((f) => {
+    const lines = parts.find((part) => part.split('\n')[0].endsWith(` b/${f}`))?.split('\n') ?? [],
+      side = (sign) => lines.filter((l) => l[0] === sign && !/^(?:\+\+\+|---) /.test(l)).map((l) => bare(l.slice(1)));
+    return side('+').join('') !== side('-').join('');
   });
-}
-/** Did the code of this file change, not only its texts and comments? */
-function logicChanged(top, sha, f) {
-  const lines = git(top, ['diff', '--no-renames', '-U0', sha, '--', f]).split('\n'),
-    bare = (l) => l.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*|^\s*[#*].*|\s+/g, ''),
-    side = (sign) => lines.filter((l) => l[0] === sign && !/^(?:\+\+\+|---) /.test(l)).map((l) => bare(l.slice(1)));
-  return side('+').join('') !== side('-').join('');
 }
 
 const firstLines = (text) => {
@@ -380,13 +383,81 @@ const firstLines = (text) => {
     .map((l) => '    ' + l.slice(0, 220))
     .join('\n');
 };
-function failure(j) {
+function failure(j, old = []) {
   const gone = cannotStart(j),
     kept = j.ready ? 'These commands were kept for this part and no longer start' : 'The project may run this another way';
   if (/docker/i.test(gone) && /connect/i.test(gone)) return `${j.name} cannot start here: ${own.DOCKER_OFF}`;
   if (gone) return `${j.name} cannot start here: ${gone}\n    ${nextStep(j.folder, kept)}\n    whole output: ${j.log}`;
-  return `${j.name} failed: ${j.cmd.slice(0, 160)}\n${firstLines(j.text)}\n    whole output: ${j.log}`;
+  const named = j.kind === 'test' ? failuresOf(j.text).filter((it) => !old.includes(it.name)) : [];
+  return `${j.name} failed: ${j.cmd.slice(0, 160)}\n${named.length ? namesOf(named) : firstLines(j.text)}\n    whole output: ${j.log}`;
 }
+
+const SETTING = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
+/** Each skipped test with the setting that it needs: named in its reason, else read by its file or by what that file uses, and not set. */
+function skippedLines(skipped, { tracked, read, tests }) {
+  const reads = (f) => (read(f).match(new RegExp(lib.READS, 'g')) ?? []).map((r) => r.match(/\w+$/)[0]),
+    helpers = tracked.filter((f) => isCode(f) && /test|spec|fixture/i.test(f) && !tests.includes(f) && reads(f).length);
+  const needs = (name) => {
+    const said = name.match(SETTING);
+    if (said) return said;
+    const word = name
+        .split(/ # | \(|: | > /)[0]
+        .split(/[.:/]/)
+        .at(-1)
+        .trim(),
+      mine = tests.filter((f) => word && read(f).includes(word)),
+      used = mine.flatMap((f) => [f, ...helpers.filter((h) => any([stem(h), ...declared(read(h))]).test(read(f)))]);
+    return used.flatMap(reads).filter((setting) => !process.env[setting]);
+  };
+  const lines = skipped.slice(0, 10).map((name) => {
+    const settings = [...new Set(needs(name))].join(', ');
+    return `    ${name.slice(0, 200)}${settings ? `\n        needs ${settings}` : ''}`;
+  });
+  return [...lines, ...(skipped.length > 10 ? [`    and ${skipped.length - 10} more`] : [])].join('\n');
+}
+
+const LOST = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|time[d ]*-?out|connection|connect to/i;
+/**
+ * Which of the failed tests fail in the same way on the commit that the branch began on. It runs their files there, in a copy that
+ * has the `ignored` files too: those that git ignores and that a test may read. The copy lies on the same PC and goes at the end.
+ * Gives the names of these tests for each job that has any. A lost connection excuses nothing: it says nothing about the code.
+ */
+async function redBefore(top, sha, jobs, ignored) {
+  const same = (one) => one.why.replace(/\(?\d+(?:\.\d+)? ?m?s\)?|0x[0-9a-f]+|[0-9a-f]{8}-[0-9a-f-]{27}|(?:\w:)?[\\/]\S+/gi, ''),
+    failures = new Map(jobs.map((j) => [j, j.kind === 'test' && !j.hung && j.files?.length ? failuresOf(j.text) : []])),
+    open = jobs.filter(
+      (j) => failures.get(j).length && failures.get(j).length === j.failed && !failures.get(j).some((it) => LOST.test(it.why)),
+    ),
+    there = new Set(git(top, ['ls-tree', '-r', '--name-only', '-z', sha]).split('\0')),
+    files = [...new Set(open.flatMap((j) => j.files))].filter((f) => there.has(f));
+  if (!files.length) return new Map();
+  const copy = copyOf(top, sha);
+  try {
+    for (const f of ignored.filter((f) => !fs.existsSync(path.join(copy.dir, f)))) {
+      fs.mkdirSync(path.dirname(path.join(copy.dir, f)), { recursive: true });
+      fs.copyFileSync(path.join(top, f), path.join(copy.dir, f));
+    }
+    const lanes = planFor(copy.dir, files, { alone: true, parts: own.partsOf(top) }).lanes.filter((lane) =>
+        lane.some((j) => j.kind === 'test'),
+      ),
+      then = (await runPlan(lanes, copy.runs)).filter((j) => j.kind === 'test').flatMap((j) => failuresOf(j.text)),
+      wasRed = (it) => then.some((old) => old.name === it.name && same(old) === same(it));
+    const names = (j) =>
+      failures
+        .get(j)
+        .filter(wasRed)
+        .map((it) => it.name);
+    return new Map(open.map((j) => [j, names(j)]).filter(([, some]) => some.length));
+  } finally {
+    copy.end();
+  }
+}
+/** What git ignores, without what a tool makes again. */
+const AGAIN =
+  /(?:^|\/)(?:node_modules|venv|dist|build|bin|obj|out|target|coverage|logs?|tmp|TestResults|test-results|htmlcov|playwright-report|[\w.-]+\.egg-info|__pycache__|\.(?!env)[\w-]+)\/$|\.(?:log|tsbuildinfo|pyc|user|suo)$|(?:^|\/)(?:\.DS_Store|Thumbs\.db|\.eslintcache|next-env\.d\.ts)$/;
+const onlyHere = (top) => lib.linesOf(top, ['ls-files', '-o', '-i', '--exclude-standard', '--directory']).filter((f) => !AGAIN.test(f));
+/** Can it be copied for one more run? A folder may hold anything. */
+const isSmall = (top, f) => !f.endsWith('/') && lib.attempt(() => fs.statSync(path.join(top, f)).size, Infinity) < 5_000_000;
 const testsIn = (done) => done.reduce((n, j) => n + (j.ran ?? 0), 0);
 /** The exit code. On the second PC, when something is missing there: the first PC tries it then. */
 const exitOf = (problems, done) => (!problems.length ? 0 : process.env.SANAD_THERE && done.some(cannotStart) ? lib.MISSING_THERE : 1);
@@ -427,14 +498,14 @@ async function keep(top, [folder, ...options]) {
 async function tryOut(top, dir) {
   const part = readJson(own.keptFile(top))[dir],
     changed = changedSince(top, lib.baseOf(top).sha).filter((f) => f.startsWith(dir)),
-    plan = planFor(top, changed, false, null),
+    plan = planFor(top, changed, { parts: null }),
     code = (f) => f.startsWith(dir) && isTest(f) && !E2E.test(f) && isCode(f),
     folders = Map.groupBy(plan.tracked.filter(code), (f) => f.slice(dir.length).split('/')[0]), // one that lies alone may be a leftover that CI never runs
     [most = []] = [...folders.values()].sort((a, b) => b.length - a.length),
     first = most.find((f) => /\btest/i.test(plan.read(f))),
     tests = [...new Set(plan.tests)].filter(plan.has),
     done = await runPlan(
-      own.jobsOf(top, dir, part, tests.length ? tests : first ? [first] : []),
+      own.jobsOf(top, dir, part, [tests.length ? tests : first ? [first] : []]),
       path.join(stateDir(top), 'try-' + path.basename(top)),
     );
   const problems = done.flatMap((j) => {
@@ -473,11 +544,11 @@ async function main(args) {
   if (there !== null) return there;
   if (args.length) {
     const warm = args[0] === '--warm',
-      plan = planFor(top, named, !warm),
+      plan = planFor(top, named, { alone: !warm }),
       lanes = plan.lanes.map((lane) => lane.filter((j) => (warm ? /^dotnet build/.test(j.cmd) : lane.some((x) => x.kind === 'test')))),
       done = await runPlan(lanes, reports + args[0]),
       ran = testsIn(done),
-      problems = [...plan.missing, ...done.filter((j) => j.code !== 0).map(failure)];
+      problems = [...plan.missing, ...done.filter((j) => j.code !== 0).map((j) => failure(j))];
     if (!warm && !ran && !problems.length) problems.push('no test ran: none of these files holds one that I know');
     const first = `check: ${problems.length ? 'FAILED' : 'passed'}, ${done.length} command(s), ${ran} test(s) ran.`;
     console.log([first, ...problems, 'This does not count for a push.'].join('\n- '));
@@ -488,13 +559,22 @@ async function main(args) {
     parts = own.partsOf(top);
   // What a passed check saw needs no second run, but it did not see commands that were kept later.
   // What is said about the change still looks at the whole branch.
-  const passed = lib.lastPassed(top, base.sha),
-    seen = readJson(lib.checkFile(top, passed))?.at ?? 0,
-    last = Object.values(parts).some((part) => part.at > seen) ? '' : passed,
+  // Nor did it see what CI leaves out for another base.
+  const into = lib.intoOf(top),
+    passed = lib.lastPassed(top, base.sha),
+    seen = readJson(lib.checkFile(top, passed)),
+    last = !seen || seen.into !== into || Object.values(parts).some((part) => part.at > seen.at) ? '' : passed,
     changed = changedSince(top, base.sha),
     fresh = last ? changedSince(top, last) : changed,
-    whole = planFor(top, changed),
-    plan = last ? planFor(top, fresh) : whole;
+    texts = new Map(),
+    ci = ciFor(top, {
+      base: into,
+      changed,
+      tracked: git(top, ['ls-files', '-z']).split('\0').filter(Boolean),
+      read: (f) => texts.get(f) ?? texts.set(f, lib.textOf(path.join(top, f))).get(f),
+    }),
+    whole = planFor(top, changed, { why: ci }),
+    plan = last ? planFor(top, fresh, { why: ci }) : whole;
   const byCommand = whole.ownTests.length > 0;
   if (plan.unknown.length) {
     const folder = plan.unknown[0].split('/').slice(0, -1)[0] ?? '';
@@ -503,18 +583,38 @@ async function main(args) {
   }
 
   const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports),
-    failed = done.filter((j) => j.code !== 0),
+    red = done.filter((j) => j.code !== 0),
+    ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
+    lacks = ignored.filter((f) => !isSmall(top, f)),
+    old = red.length && !lacks.length && !red.some(cannotStart) ? await redBefore(top, base.sha, red, ignored) : new Map(),
+    failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
     tests = done.filter((j) => j.kind === 'test');
   const ran = testsIn(tests),
     skipped = tests.flatMap((j) => j.skipped),
-    problems = [...plan.missing, ...failed.map(failure)],
+    problems = [...plan.missing, ...failed.map((j) => failure(j, old.get(j)))],
     notes = [];
-  if (skipped.length) problems.push(`${skipped.length} test(s) that cover the change were skipped: ${few(skipped)}`);
+  if (lacks.length)
+    notes.push(
+      `Whether a red test was red before this change too, nobody can say: git ignores ${few(lacks)}, so a copy of ${base.sha.slice(0, 8)} lacks it`,
+    );
+  if (old.size) {
+    const names = [...old.values()].flat();
+    notes.push(
+      `For the hand-over: ${names.length} test(s) are red before this change too, in the same way on ${base.sha.slice(0, 8)}: ${few(names)}`,
+    );
+    // Green must stand on something that passed.
+    if (ran <= names.length) problems.push('no test that covers the change passed: all of them are red before this change too');
+  }
+  if (skipped.length) problems.push(`${skipped.length} test(s) that cover the change were skipped:\n${skippedLines(skipped, whole)}`);
   for (const j of tests)
     if (j.code === 0 && !j.ran && !j.skipped.length) problems.push(`${j.name} was started and no test ran in it: its output names none`);
   const chosen = whole.tests.length || whole.ownTests.some((cmd) => !cmd.includes('{files}'));
   if (!chosen && !problems.length && changed.length) {
-    const logic = whole.server.find((f) => !isTest(f) && logicChanged(top, base.sha, f));
+    const logic = logicChanged(
+      top,
+      base.sha,
+      whole.server.filter((f) => !isTest(f)),
+    );
     if (logic) problems.push(`no test covers this change of logic in ${logic}`);
     else notes.push('For the hand-over: no test covers this change');
   }
@@ -522,9 +622,13 @@ async function main(args) {
     raw = lines.some((l) => /^[+-]/.test(l) && RAW_SQL.test(l)) && 'raw SQL in the change',
     sql = changed.find((f) => /\.sql$|(^|\/)migrations?\//i.test(f)) ?? raw;
   if (sql && !byCommand && !usesDatabase(whole)) problems.push(`no test against a real database ran, and the change needs one (${sql})`);
-  if (whole.left.length) notes.push(`${whole.left.length} more test file(s) use the changed code and are left to CI`);
-  const ci = notInCi(whole, [...whole.tests, ...whole.left]);
-  if (ci.length) notes.push('CI does not run these tests: ' + few(ci));
+  if (whole.left.length)
+    notes.push(
+      `${whole.left.length} more test file(s) use the changed code and are left to CI, which runs them for a pull request into ${into}`,
+    );
+  if (plan.rest.length) notes.push(`${plan.rest.length} more test file(s) ran here too, because CI does not run them`);
+  const alone = reasons(ci, [...new Set(whole.tests)]);
+  if (alone.length) notes.push('CI does not run these tests: ' + few(alone));
   for (const [folder, part] of Object.entries(parts)) {
     if (!changed.some((f) => own.partOf(parts, f) === folder)) continue;
     const moved = own.ciChanged(top, folder, part);
@@ -536,7 +640,7 @@ async function main(args) {
 
   const ok = !problems.length;
   if (!loose.length && !dirty(top).length && lib.treeOf(top) === tree)
-    lib.writeJson(lib.checkFile(top, tree), { ok, why: problems.map((x) => x.split('\n')[0]).join('; '), at: Date.now() });
+    lib.writeJson(lib.checkFile(top, tree), { ok, why: problems.map((x) => x.split('\n')[0]).join('; '), into, at: Date.now() });
   else
     notes.push(
       `This result does NOT count for a push: ${loose.length ? 'not committed: ' + few(loose.map((l) => l.slice(3))) : 'the code changed while it ran'}. Commit, then run it again.`,
@@ -551,4 +655,4 @@ async function main(args) {
   return exitOf(problems, done);
 }
 
-lib.start('check', import.meta.url, main);
+lib.start('check', import.meta.url, timed('check', main));

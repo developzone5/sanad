@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { commit, LATE_TEST, lateAfter, newRepo, PROJECT, root, run, says, sh, temp, write } from './help.mjs';
-import { appFile, openedFile, openPoints, readJson, stateDir, topOf, treeOf, writeJson } from '../scripts/lib.mjs';
+import { appFile, dataFile, openedFile, openPoints, readJson, stateDir, topOf, treeOf, writeJson } from '../scripts/lib.mjs';
 import { needsOf } from '../scripts/remote.mjs';
 import { claim, fullHere, fullThere, LIMITS } from '../scripts/room.mjs';
 
@@ -24,7 +25,9 @@ function twoPcs(more = {}) {
 }
 /** A docker that only writes down what it is told. Gives those lines. */
 function fakeDocker(home, env) {
-  write(home, 'bin/docker.cmd', `@echo %*>>"${home}\\docker.log"\r\n@if %1==wait ping -n 600 127.0.0.1 >nul\r\n`); write(home, 'bin/docker', `#!/bin/sh\necho "$@" >> '${home}/docker.log'\n[ "$1" != wait ] || sleep 600\n`); fs.chmodSync(home + '/bin/docker', 0o755);
+  // Not `echo >> file` on Windows: it loses its line without a word while something else has the file open.
+  write(home, 'bin/log.mjs', `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(home + '/docker.log')}, process.argv.slice(2).join(' ') + '\\n');`);
+  write(home, 'bin/docker.cmd', `@"${process.execPath}" "${home}\\bin\\log.mjs" %*\r\n@if %1==wait ping -n 600 127.0.0.1 >nul\r\n`); write(home, 'bin/docker', `#!/bin/sh\necho "$@" >> '${home}/docker.log'\n[ "$1" != wait ] || sleep 600\n`); fs.chmodSync(home + '/bin/docker', 0o755);
   env.PATH = path.join(home, 'bin') + path.delimiter + process.env.PATH; env.SANAD_DOCKER = '["node","-e","0"]'; // it runs
   return () => fs.readFileSync(home + '/docker.log', 'utf8').trim().split(/\s*\n/);
 }
@@ -50,7 +53,7 @@ test('check runs there on exactly the committed code, and its result counts here
 });
 test('prove runs there, beside a check, and no quote of the rule is lost on the way', async () => {
   const { tool } = twoPcs();
-  const proven = tool('prove', ['late.js:3', '--with', '  return "%PATH%" === \'a "b" ^& c\';', 'late.js:2', '--with', '/* no guard */ if (d === null) return true;']);
+  const proven = tool('prove', ['access', '--wide', 'late.js:3', '--with', '  return "%PATH%" === \'a "b" ^& c\';', 'late.js:2', '--with', '/* no guard */ if (d === null) return true;']);
   await Promise.all([says(tool('check'), /on the second PC/, 0), says(proven, /late\.js:3-3 is proven[^]*the 11th is late[^]*late\.js:2-2 is proven[^]*no deadline[^]*on the second PC/, 0)]);});
 test('packages are installed there once per lock file, and what they rewrite in the project is put back', async () => {
   const { dir, work, tool } = twoPcs({
@@ -61,7 +64,7 @@ test('packages are installed there once per lock file, and what they rewrite in 
   await says(tool('check'), /check: passed[^]*on the second PC/);
   assert.equal(sh(work + '/code', 'status', '--porcelain'), '');
   write(work + '/code', 'text.txt', 'changed by a test');
-  await says(tool('prove', ['late.js:3', '--with', 'return false;']), /on the second PC/, 0);
+  await says(tool('prove', ['data', '--wide', 'late.js:3', '--with', 'return false;']), /on the second PC/, 0);
   assert.equal(fs.readFileSync(work + '/code/times.log', 'utf8'), 'x'); assert.equal(fs.readFileSync(path.join(dir, 'text.txt'), 'utf8').trim(), 'mine');
 });
 test('no second PC: no word about it. No answer: it runs here and says so. A saved address is tried too', async () => {
@@ -150,8 +153,37 @@ test('a check does not wait for a prove of an older commit of its task: it takes
   await tool('remote', ['run', 'node -v']);
   const job = (kind) => writeJson(`${work}/runs/${kind}.json`, { pid: process.pid, owner: topOf(dir), commit: 'older', kind, code }); job('prove'); job('run');
   t.after(() => ['prove', 'run'].forEach((kind) => fs.rmSync(`${work}/runs/${kind}.json`, { force: true }))); // so nothing waits on after a fault
-  writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit: 'older', tests: { TRY_TEST_DB: 'try' }, said: [] });
+  writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit: sh(dir, 'rev-parse', 'HEAD'), tests: { TRY_TEST_DB: 'try' }, said: [] });
   await says(tool('check'), /^check: passed[^]*3 test\(s\) ran[^]*on the second PC/, 0); assert.ok(fs.existsSync(work + '/code-2/late.js'));
+});
+test('a check and a prove that begin while the app is still on an older commit: the app follows first, then the check runs, then the prove', async (t) => {
+  const order = path.join(temp, 'order.txt'), { dir, work, tool } = twoPcs({ 'tests/late.test.js': LATE_TEST + "import fs from 'node:fs';\nif (process.env.ORDER) fs.appendFileSync(process.env.ORDER, process.env.TRY_TEST_DB + ' ' + process.cwd() + '\\n');\ntest('the 11th is late', () => assert.equal(late(11), true));\n" }), code = work + '/code';
+  await tool('remote', ['run', 'node -v']); const old = sh(dir, 'rev-parse', 'HEAD'), app = (commit, tests) => writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit, tests, said: [] });
+  writeJson(work + '/runs/app.json', { pid: process.pid, owner: topOf(dir), commit: old, kind: 'run', app: true, code }); t.after(() => fs.rmSync(work + '/runs/app.json', { force: true })); app(old, { TRY_TEST_DB: 'old' });
+  commit(dir, 'tests/late.test.js', fs.readFileSync(path.join(dir, 'tests/late.test.js'), 'utf8') + '\n');
+  const both = [tool('check', [], { ORDER: order }), tool('prove', ['data', 'late.js:3', '--with', '  return false;'], { ORDER: order })];
+  assert.ok(await until(() => sh(code, 'rev-parse', 'HEAD') === sh(dir, 'rev-parse', 'HEAD')), 'the commit comes to the app');
+  assert.ok(await until(() => fs.readdirSync(work + '/runs').filter((f) => readJson(`${work}/runs/${f}`)?.waits?.length).length === 2, 120), 'both wait, each with its reason'); assert.ok(!fs.existsSync(order), 'nothing runs before the app is ready');
+  app(sh(dir, 'rev-parse', 'HEAD'), { TRY_TEST_DB: 'new' });
+  const [check, prove] = await Promise.all(both); assert.match(check.out, /^check: waits on the second PC: first the app of this task is ready on its last commit\.\ncheck: passed/); assert.match(prove.out, /^prove: waits on the second PC: [^]*late\.js:3-3 is proven/);
+  const runs = fs.readFileSync(order, 'utf8').trim().split('\n'); assert.ok(runs.length === 3 && runs.every((l) => l.startsWith('new ')), runs.join()); assert.deepEqual(runs.map((l) => /sanad-copy-/.test(l)), [false, true, true]);
+});
+test('a job waits for memory with one line while another one is at work, and starts anyway when it is alone or has waited long enough', async () => {
+  const { dir, work, tool } = twoPcs(), room = { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0 }, here: { free: 2, load: 0 } }) }, other = work + '/runs/other.json';
+  await tool('remote', ['run', 'node -v']); writeJson(work + '/state/needs.json', { check: 5 });
+  assert.doesNotMatch(await says(tool('check', [], room), /^check: passed/, 0), /waits/);
+  lateAfter(dir, 8); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'check', code: work + '/code-3', commit: 'x' });
+  let over = false; const check = tool('check', [], room).finally(() => (over = true)); await until(() => over || fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 30); assert.ok(!over); fs.unlinkSync(other);
+  assert.equal((await says(check, /^check: waits on the second PC: 3\.0 GB of memory is free there, and this kind of job took 5\.0 GB last time\. It starts when another job ends\.\ncheck: passed/, 0)).match(/waits/g).length, 1);
+  // The other job never ends.
+  lateAfter(dir, 7); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'run', code: work + '/code-3', commit: 'x' });
+  assert.doesNotMatch(await says(tool('check', [], { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0, longest: -1 }, here: { free: 2, load: 0 } }) }), /check: passed/, 0), /waits/); fs.unlinkSync(other);
+});
+test('the next job there takes down the containers of an app whose session is over, never those of a living one, of another PC, or without our label', async () => {
+  const { home, tool } = twoPcs(), here = `${os.hostname()}/${process.platform}`;
+  write(home, 'running', JSON.stringify([`id1|x-db|postgres:17|999999@${here}`, `id2|X-Box|x-box|999999@${here}`, `id3|y-db|postgres:17|${process.pid}@${here}`, 'id4|z-db|postgres:17|999999@another-pc', `id6|w-db|postgres:17|999999@${os.hostname()}/other`, 'id5|mine|postgres:17|']));
+  await says(tool('remote', ['run', 'node -v'], { FAKE_DOCKER: home, SANAD_DOCKER: JSON.stringify([process.execPath, path.join(root, 'tests/docker.mjs')]) }), /v\d+/, 0);
+  const did = fs.readFileSync(home + '/docker.log', 'utf8'); assert.match(did, /^ps -a --filter label=sanad\.app /m); assert.deepEqual(did.match(/^(?:image )?rm .*/gm), ['rm -f -v id1 id2', 'image rm x-box']);
 });
 test('two jobs make their first copy at the same moment: the second one waits for that copy, and both run there', async () => {
   const { dir, work, tool } = twoPcs(), code = work + '/code', other = `${work}/runs/${process.pid}.json`, commit = sh(dir, 'rev-parse', 'HEAD');
@@ -191,10 +223,12 @@ export default async ({ port, service, program, tests, say }) => {
  * browser let it go.
  */
 const BROWSER = `let open;
-const newPage = async ({ baseURL, httpCredentials: login }) => { const hear = {}, tell = (name, it) => hear[name]?.(it); let seen; return { setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, screenshot: async () => {}, on: (name, f) => (hear[name] = f),
+const newPage = async ({ baseURL, httpCredentials: login }) => { const hear = [], tell = (name, it) => hear.forEach(([its, f]) => its === name && f(it)); let seen, at = 'about:blank'; return { setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, screenshot: async () => {}, close: async () => {}, url: () => at, on: (name, f) => hear.push([name, f]),
+  send: async (to) => { const r = await fetch(new URL(to, baseURL.replace('localhost', '127.0.0.1')), { method: 'POST' }); tell('response', { url: () => to, status: () => r.status, request: () => ({ method: () => 'POST', isNavigationRequest: () => false, resourceType: () => 'fetch' }) }); if (!r.ok) throw new Error('refused'); },
   evaluate: async (f) => { globalThis.document = seen; return f(); },
-  goto: async (at) => { const url = new URL(at, baseURL); tell('request', { url: () => url.href }); if (!open(url.hostname)) throw new Error('no such host'); if (url.hostname !== 'localhost') return; // it would go out, and no test does
+  goto: async (to) => { const url = new URL(to, baseURL); tell('request', { url: () => url.href }); if (!open(url.hostname)) throw new Error('no such host'); if (url.hostname !== 'localhost') return; // it would go out, and no test does
     const r = await fetch(url.href.replace('localhost', '127.0.0.1'), { headers: login ? { authorization: 'Basic ' + btoa(login.username + ':' + login.password) } : {} });
+    at = r.url.replace('127.0.0.1', 'localhost');
     seen = { contentType: r.headers.get('content-type'), body: { innerText: (await r.text()).replace(/<[^>]*>/g, ' ') } };
     tell('console', { type: () => 'error', text: () => 'heard', location: () => ({ url: url + '?key=1' }) }); if (url.pathname === '/lost') throw new Error('no such page'); return { status: () => r.status }; } }; };
 export const chromium = { launch: async ({ channel, args }) => { if (process.env.NO_BROWSER || channel === 'chrome') throw new Error('not here');
@@ -203,26 +237,38 @@ export const chromium = { launch: async ({ channel, args }) => { if (process.env
 let inPlace = false;
 const putBrowser = (dir) => { if (!inPlace) write(path.dirname(stateDir(dir)), 'browser/node_modules/playwright-core/index.mjs', BROWSER); inPlace = true; };
 test('a link is printed only for a page that really opened, a docs page too, and the browser reaches only this PC', async (t) => {
-  const PAGES = { '/in': 'Sign in', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
-  const site = http.createServer((q, s) => { s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'gone'); });
+  let refusals = 2;
+  const PAGES = { '/in': 'Sign in', '/loans': 'Library Loans of today', '/admin': 'Library All loans', '/denied': 'Library You may not see this', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
+  const site = http.createServer((q, s) => { if (q.url === '/moved') return s.writeHead(302, { location: '/loans' }).end(); if (q.method === 'POST') return s.writeHead(refusals-- > 0 ? 403 : 200).end(); s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'Library gone'); });
   await new Promise((go) => site.listen(0, '127.0.0.1', go)); t.after(() => site.close());
   const { port } = site.address(), login = { username: 'admin', password: 'try' };
   /** `app wait` beside an app that runs and names these ports and this docs page. */
-  const wait = async (ports, docs, wanted, signIn) => {
-    const dir = newRepo(); putBrowser(dir); write(stateDir(dir), 'start.mjs', '// it runs already\n'); if (signIn) write(stateDir(dir), 'signin.mjs', signIn);
+  const wait = async (ports, docs, wanted, signIn, more = {}) => {
+    const dir = newRepo(), args = more.pages ?? []; putBrowser(dir); write(stateDir(dir), 'start.mjs', '// it runs already\n'); if (signIn) write(stateDir(dir), 'signin.mjs', signIn);
     writeJson(appFile(dir), { pid: process.pid, commit: sh(dir, 'rev-parse', 'HEAD'), said: ['ports: ' + JSON.stringify(ports), ...(docs ? ['docs: ' + JSON.stringify(docs)] : [])] });
-    const out = await says(run('scripts/remote.mjs', ['app', 'wait'], { cwd: dir }), wanted, 0), kept = readJson(openedFile(dir)); assert.equal(/^Open: /m.test(out), !!kept, out);
-    return kept && { ...kept, tree: kept.tree === treeOf(dir) };
+    const out = await says(run('scripts/remote.mjs', ['app', 'wait', ...args], { cwd: dir }), wanted, more.code ?? 0), kept = readJson(openedFile(dir)); assert.equal(/^Open: /m.test(out), !!kept, out);
+    if (more.again) { await says(run('scripts/remote.mjs', ['app', 'wait'], { cwd: dir }), /No link: name the pages/, 0); assert.deepEqual(readJson(openedFile(dir)), kept, 'only a question whether the app is up'); }
+    return kept && { ...kept, tree: kept.tree === treeOf(dir), pages: kept.pages.map((it) => Object.values(it).join(' ')) };
   };
-  const link = (at) => `http://localhost:${port}${at}`, opens = (at) => new RegExp(`^Open: ${link(at)}$`, 'm');
-  const out = "'https://team.example.com/api'", roles = `const go = async (page) => { await page.goto('/in'); await page.goto(${out}).then(() => { throw new Error('it went out'); }, () => {}); };\nexport default { student: go, teacher: go };`;
+  const link = (at) => `http://localhost:${port}${at}`, opens = (at) => new RegExp(`^Open: ${link(at)} as admin$`, 'm');
+  const out = "'https://team.example.com/api'", roles = `const go = async (page) => { await page.goto('/in'); await page.goto(${out}).then(() => { throw new Error('it went out'); }, () => {}); };\nexport default { student: go, teacher: go };`, late = "export default { student: async (page) => { await page.goto('/in'); await page.send('/login'); } };";
+  const student = (at, words) => ({ pages: ['student', at, words], code: 1 }), refused = (at, why) => new RegExp(`^No link: ${at} as student: ${why}`, 'm');
   assert.deepEqual(await Promise.all([
-    wait({ page: port }, null, /^browser: blocked, because it is not on this PC: team\.example\.com$[^]*as student, teacher works[^]*^Open: \S+\/in$/m, roles),
+    wait({ page: port }, null, /^browser: blocked, because it is not on this PC: team\.example\.com$[^]*as student, teacher works[^]*^Open: \S+\/loans as student, after the sign-in at \S+\/in\nOpen: \S+\/admin as teacher, after[^]*\nOpen: \S+\/in$/m, roles, { pages: ['student', '/loans', 'loans of TODAY', 'teacher', '/admin', 'All loans', '-', '/in', 'Sign in'] }),
+    wait({ page: port }, null, /^Open: \S+\/loans as student/m, late, { pages: ['student', '/loans', 'Loans of today'], again: true }),
+    wait({ page: port }, null, /The sign-in as student, teacher works[^]*No link: name the pages that changed: app wait <role> <path>/, roles),
+    wait({ page: port }, null, refused('/denied', 'the words "Loans of today" are not on it\\. It says: library you may not see this'), roles, student('/denied', 'Loans of today')),
+    wait({ page: port }, null, refused('/gone', 'it answers 404'), roles, student('/gone', 'Loans')),
+    wait({ page: port }, null, refused('/empty', 'the words "Loans" are not on it\\. It is empty'), roles, student('/empty', 'Loans')),
+    wait({ page: port }, null, refused('/moved', 'it leads to /loans'), roles, student('/moved', 'Loans of today')),
+    wait({ page: port }, null, refused('/loans', 'the words "Library" stand on a page that does not exist too'), roles, student('/loans', 'Library')),
     wait({ server: port }, { at: port + '/docs', ...login }, opens('/docs')),
     wait({ server: port }, { at: port + '/docs' }, /No link: port \d+\/docs: it answers 401\./),
     wait({ server: port }, { at: port + '/empty' }, /No link: port \d+\/empty: it shows nothing that a person can read\./),
     wait({ server: port }, null, /No link: the start file names no page and no docs page/),
-  ]), [{ tree: true, links: [link('/in')], accounts: ['student', 'teacher'] }, { tree: true, links: [link('/docs')], accounts: ['admin'] }, null, null, null]);
+  ]), [{ tree: true, links: ['/loans', '/admin', '/in'].map(link), accounts: ['student', 'teacher'], pages: [`student ${link('/loans')} ${link('/in')}`, `teacher ${link('/admin')} ${link('/in')}`, ` ${link('/in')} `] },
+    { tree: true, links: [link('/loans')], accounts: ['student'], pages: [`student ${link('/loans')} ${link('/in')}`] }, null, null, null, null, null, null,
+    { tree: true, links: [link('/docs')], accounts: ['admin'], pages: [`admin ${link('/docs')} `] }, null, null, null]);
 });
 for (const where of ['there', 'here']) test(`one start file starts the app ${where}; a new commit starts only the server again, only when its files changed`, async (t) => {
   const { dir, work, env, tool, home } = twoPcs({ 'box/main.py': '1\n', 'api/serve.mjs': SERVE, 'web.mjs': SERVE, 'tests/db.test.js': LATE_TEST + "test('db', () => assert.equal(process.env.TRY_TEST_DB, 'a \"quoted\" value'));\n" });
@@ -242,19 +288,19 @@ for (const where of ['there', 'here']) test(`one start file starts the app ${whe
   }
   signIn('/');
   let urls;
-  const now = async () => { r = await tool('remote', ['app', 'wait']); assert.equal(r.code, 0, r.out); assert.match(r.out, /The sign-in as member works\. For an example on a page: import .*browser\.mjs'\nOpen: http:\/\/localhost:\d+\/\s*$/); const at = JSON.parse(/^ports: (.*)/m.exec(r.out)[1]); urls = [at.page, at.server].map((n) => 'http://127.0.0.1:' + n); return Promise.all(urls.map(async (u) => (await fetch(u)).text())); };
+  const now = async () => { r = await tool('remote', ['app', 'wait']); assert.equal(r.code, 0, r.out); assert.match(r.out, /The sign-in as member works\. For an example on a page: import .*browser\.mjs'\nNo link: name the pages that changed/); const at = JSON.parse(/^ports: (.*)/m.exec(r.out)[1]); urls = [at.page, at.server].map((n) => 'http://127.0.0.1:' + n); return Promise.all(urls.map(async (u) => (await fetch(u)).text())); };
   const pid = (text) => text.split(' ')[0], [page, server] = await now(); assert.match(server, /^\d+ \/api\/v1 /);
   lateAfter(dir, 8);
   let next = await now(); assert.match(next[0], /d > 8/); assert.deepEqual(next.map(pid), [page, server].map(pid), 'nothing was started again');
   commit(dir, 'api/more.js', '1;\n');
   next = await now(); assert.equal(pid(next[0]), pid(page)); assert.notEqual(pid(next[1]), pid(server));
   await says(tool('check'), /3 test\(s\) ran/, 0);
-  const box = () => docker().filter((l) => /box/.test(l) && !/^wait/.test(l)).map((l) => l.replace(/[\w.-]+-box/g, 'BOX')),
-    once = ['rm -f -v BOX', 'image rm BOX', 'build -q -t BOX --target run -', 'create --name BOX -e KEY -p 127.0.0.1:2:2 BOX python /try/boot.py', 'cp - BOX:/', 'start BOX'];
+  const box = () => docker().filter((l) => /box/.test(l) && !/^wait/.test(l)).map((l) => l.replace(/[\w.-]+-box/g, 'BOX').replace(/sanad\.app=\d+@\S+/, 'OURS')),
+    once = ['rm -f -v BOX', 'image rm BOX', 'build -q -t BOX --target run -', 'create --name BOX --label OURS -e KEY -p 127.0.0.1:2:2 BOX python /try/boot.py', 'cp - BOX:/', 'start BOX'];
   assert.deepEqual(box(), once, 'built from the commit, with its files, and no value in a command');
   commit(dir, 'box/main.py', '2\n'); await now();
   assert.deepEqual(box(), [...once, ...once], 'a commit that changes its files starts it again');
-  assert.equal(docker().filter((l) => /^create --name \S+-db -p /.test(l)).length, 1, 'the other services stay up');
+  assert.equal(docker().filter((l) => /^create --name \S+-db --label \S+ -p /.test(l)).length, 1, 'the other services stay up');
   app.kill('SIGKILL');
   for (const u of urls) assert.ok(await until(async () => !(await answers(Number(u.split(':')[2])))), 'it ends with its command');
   assert.ok(await until(() => /^rm -f -v \S+-db \S+-box\nimage rm \S+-box$/.test(docker().slice(-2).join('\n'))), 'all it made goes');
@@ -289,6 +335,33 @@ test('the app stops by itself, with its services, two hours after the last commi
   await wait(); used(1.9); await wait(); assert.ok(fresh(), 'app wait begins the two hours again');
   used(1.9); lateAfter(dir, 7); assert.ok(await until(fresh), 'a commit too');
   used(2.1); await says(app, /^app: stopped by itself, two hours after .*$/m, 0); assert.match(docker().at(-1), /^rm -f -v \S+-db$/);
+});
+test('app fill puts data into the running app, never into the database of the tests or another one, and it comes back when the app starts again; the app ends with its session', async (t) => {
+  const { dir, home, env, tool } = twoPcs(), docker = fakeDocker(home, env), fills = home + '/fills.txt', state = stateDir(dir), session = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true }); t.after(() => session.kill());
+  write(home, 'exec.mjs', `import fs from 'node:fs';\nconst a = process.argv.slice(2);\nif (a[0] === 'inspect') console.log(fs.existsSync(${JSON.stringify(home + '/foreign')}) ? '' : fs.readFileSync(${JSON.stringify(home + '/docker.log')}, 'utf8').match(/sanad\\.app=\\S+/g).at(-1).slice(10));\nif (a[0] !== 'exec') process.exit(0);\nconst text = fs.readFileSync(0, 'utf8');\nif (/gone/.test(text)) { console.error('no table gone'); process.exit(1); }\nfs.appendFileSync(${JSON.stringify(fills)}, [a[2].split('-').at(-1), a.at(-1), text.replaceAll('\\n', ' ')].join('|') + '\\n');`);
+  env.SANAD_DOCKER = JSON.stringify([process.execPath, home + '/exec.mjs']);
+  write(state, 'start.mjs', "// ports: db testdb\nexport default async ({ port, service, tests }) => {\n  tests({ TEST_DB: 'postgres://127.0.0.1:' + port.testdb + '/x' });\n  for (const name of ['db', 'testdb']) await service(name, `-p 127.0.0.1:${port[name]}:5432 -e POSTGRES_DB=loans postgres:17`);\n  await service('server', 'some/server:1', { files: /^api\\// });\n};");
+  const text = (name, sql) => (write(home, name, sql), path.join(home, name)), fill = (wanted, code, ...args) => says(tool('remote', ['app', 'fill', ...args]), wanted, code), filled = () => (fs.existsSync(fills) ? fs.readFileSync(fills, 'utf8').trim().split('\n') : []).map((l) => l.split('|')), app = (more) => tool('remote', ['app'], more);
+  const rows = text('rows.sql', 'INSERT INTO loans VALUES (11);'); await fill(/none runs for this task/, 1, rows);
+  const first = app({ CLAUDE_PID: String(session.pid) }); await tool('remote', ['app', 'wait']); assert.ok(await until(async () => /it runs/.test((await tool('remote', ['app', 'wait'])).out), 60));
+  await fill(/app: rows\.sql is in the running app, and comes back when it starts again/, 0, rows); await fill(/users\.sql is in/, 0, 'db', text('users.sql', 'INSERT INTO users VALUES (1);'), '--always');
+  assert.deepEqual(filled().map(([service, , sql]) => [service, sql]), [['db', 'INSERT INTO loans VALUES (11);'], ['db', 'INSERT INTO users VALUES (1);']]); assert.match(filled()[0][1], / psql -X -q -1 [^]* -d "\$\{POSTGRES_DB:-\$\{POSTGRES_USER:-postgres\}\}"$/);
+  await fill(/testdb is the database of the tests, and they make their own data\. These take data: db/, 1, 'testdb', rows); await fill(/db refused gone\.sql: no table gone/, 1, text('gone.sql', 'gone')); await fill(/this app has no service other/, 1, 'other', rows);
+  write(home, 'foreign', ''); await fill(/db is not a container of this app/, 1, rows); fs.unlinkSync(home + '/foreign');
+  for (const sql of ['\\c "host=10.0.0.1"', 'select 1;\n\\! curl x', 'select 1;\\c "host=10.0.0.1"', 'select 1\\! curl x', 'select 1 \\gx | curl x', '\\echo `curl x`', "COPY loans FROM PROGRAM 'curl x';", 'SELECT * FROM dblink(1);']) await fill(/can leave this database\. Only plain data goes in/, 1, text('far.sql', sql));
+  assert.equal(filled().length, 2, 'nothing of them went in'); assert.deepEqual(['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => it.name)), [['users.sql'], ['rows.sql']]);
+  // Another service starts again: the data without a service name stays as it is in the one that did not.
+  const made = () => docker().filter((l) => /^create --name \S+-server /.test(l)).length; commit(dir, 'api/x.js', '1;\n'); await tool('remote', ['app', 'wait']); assert.equal(made(), 2); assert.equal(filled().length, 2, 'no row goes in twice');
+  // The same name from another folder: the corrected file or another one, and only the caller knows. Names in other letters stay apart.
+  const row = (name, n) => text(name, `INSERT INTO loans VALUES (${n});`), kept = () => ['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => /\((\d+)/.exec(it.text)[1]));
+  await fill(/nothing is filled in: other data is kept as rows\.sql, from another folder[^\n]*--instead[^\n]*another name/, 2, row('other/rows.sql', 12)); assert.equal(filled().length, 2); await fill(/rows\.sql is in/, 0, row('other/rows.sql', 12), '--instead'); assert.deepEqual(kept(), [['1'], ['12']]);
+  await fill(/rows\.sql is in/, 0, rows, '--instead'); for (const [name, n] of [['بيانات.sql', 21], ['حسابات.sql', 22]]) await fill(/\.sql is in/, 0, row(name, n)); assert.deepEqual(kept(), [['1'], ['11', '21', '22']]);
+  // The version of this branch stays in this branch, and what every task needs is kept once.
+  await fill(/users\.sql is in/, 0, 'db', row('users.sql', 2)); await fill(/rows\.sql is in/, 0, rows, '--always'); assert.deepEqual(kept(), [['1', '11'], ['21', '22', '2']]);
+  write(state, 'start.mjs', fs.readFileSync(state + '/start.mjs', 'utf8').replace('postgres:17', 'mysql:8'));
+  const before = filled().length; session.kill(); await says(first, /app: stops, because its session is over/, 0); assert.ok(await until(() => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(docker().at(-1)), 60), 'its containers go too');
+  const again = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); t.after(() => again.kill('SIGKILL'));
+  assert.ok(await until(() => filled().length === before + 4, 60)); assert.deepEqual(filled().slice(before).map((it) => it[2].trim()), [2, 11, 21, 22].map((n) => `SET autocommit=0; INSERT INTO loans VALUES (${n}); COMMIT;`)); again.kill('SIGKILL'); assert.ok(await until(() => docker().filter((l) => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(l)).length === 2, 60));
 });
 test('run without a second PC runs here, with its environment and its exit code', async () => {
   const dir = newRepo();

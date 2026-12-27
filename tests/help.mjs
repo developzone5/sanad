@@ -12,7 +12,7 @@ process.env.SANAD_STATE = path.join(temp, 'state');
 process.env.GIT_CONFIG_GLOBAL = path.join(temp, 'gitconfig');
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 process.env.SANAD_SSH = '["no-ssh-in-tests"]'; // no test reaches a real second PC
-for (const name of ['SANAD_BASE', 'SANAD_THERE', 'SANAD_LESS']) delete process.env[name]; // a check on the second PC sets them for its own run, not for these repositories
+for (const name of ['CLAUDE_PID', 'CLAUDE_CODE_SESSION_ID', 'SANAD_BASE', 'SANAD_THERE', 'SANAD_LESS', 'GIT_CONFIG_COUNT']) delete process.env[name]; // a check on the second PC sets them for its own run, not for these repositories
 process.env.SANAD_ROOM ='{"there":{"free":20,"load":0}}'; // and no test depends on how full this one is
 fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '[user]\n\tname = Dev\n\temail = dev@example.com\n[init]\n\tdefaultBranch = main\n[core]\n\tautocrlf = false\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n'); // no git tidies up in the background while a test copies its repository
 process.on('exit', () => { try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the system clears its temp folder */ } });
@@ -80,14 +80,18 @@ export const says = async (ran, wanted, code) => { const r = await ran; assert.m
 
 let busy = 0; const queue = [];
 /** The hook's answer to one command: { kind: 'none' | 'ask' | 'deny', text }. Eight at a time. */
-export async function guard(command, { cwd, tool = 'Bash', transcript = '' } = {}) {
+export async function guard(command, how = {}, again = true) {
+  const { cwd, tool = 'Bash', transcript = '' } = how;
   if (busy >= 8) await new Promise((go) => queue.push(go));
   busy++;
   const { out } = await run('hooks/guard.mjs', [], { cwd, input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd, transcript_path: transcript }) });
   busy--; queue.shift()?.();
   if (!out) return { kind: 'none', text: '' };
   const { hookSpecificOutput: answer = {}, systemMessage = '' } = JSON.parse(out);
-  return { kind: answer.permissionDecision ?? 'none', text: answer.permissionDecisionReason ?? systemMessage };
+  const text = answer.permissionDecisionReason ?? systemMessage;
+  // A git that hangs on a loaded machine: the guard refuses after 40 s and says to try again. Once, and the log shows which git it was.
+  if (again && /the guard could not finish \(git \S+ ETIMEDOUT\)/.test(text)) { console.log(text); return guard(command, how, false); }
+  return { kind: answer.permissionDecision ?? 'none', text };
 }
 
 // For the tests of one commit in a pull request:
