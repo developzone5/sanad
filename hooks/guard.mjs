@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // guard.mjs: the one hook. It reads every shell command before it runs and answers: nothing (go on), ask, or deny.
-// Only the plain push and the plain pull request pass, with a question each time. What it cannot read for certain is refused.
+// Only the plain push, the one with a lease and the plain pull request pass, with a question each time. What it cannot read for certain is refused.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,10 +12,10 @@ const here = input.cwd || process.cwd();
 const until = Date.now() + 40_000; // the host waits 60 s for a hook; an unfinished check must refuse
 const left = () => ({ timeout: Math.max(1, until - Date.now()) });
 
-const PUSH_FORM = 'Write it alone: git push -u origin <the current branch>';
+const leaseForm = (branch, commit) => `git push --force-with-lease=${branch}:${commit} origin ${branch}`;
+const PUSH_FORM = `Write it alone: git push -u origin <the current branch>. To replace commits on origin: ${leaseForm('<the current branch>', '<full id of the commit that origin has now>')}`;
 const PR_FORM = 'Write it alone: gh pr create --base <branch> --title "<title>" --body-file <file>';
 const OWNER = 'Only the developer does this, by hand.';
-const PROTECTED = /^(?:main|master|staging|develop|dev|prod|production|release(?:[/_-].*)?)$/i;
 
 const deny = (text) => {
   throw { refused: text };
@@ -26,7 +26,8 @@ const asks = new Set();
 
 const SENDS = [
   /\bgit(?:\.exe)?\b[^\n;|&]{0,200}?[\s,](?:push|send-pack|http-push|dcommit)\b(?![-./\w])/i,
-  /\bgh(?:\.exe)?\b[^\n;|&]{0,120}?\s(?:merge|release\s+(?:create|delete|edit|upload)|pr\s+(?:create|new|ready|update-branch)|alias|gist\s+(?:create|edit)|repo\s+(?:create|delete|archive|rename|edit|sync)|workflow\s+run)\b(?![-./\w])/i,
+  /\bgh(?:\.exe)?\b[^\n;|&]{0,120}?\s(?:merge|release\s+(?:create|delete|edit|upload)|pr\s+(?:create|new|ready|update-branch)|alias|gist\s+(?:create|edit)|(?:pr|issue)\s+(?:close|reopen)|repo\s+(?:create|delete|archive|rename|edit|sync)|workflow\s+run)\b(?![-./\w])/i,
+  /\b[gG][hH](?:\.exe)?\b[^\n;|&]{0,120}?\spr\s+review\b[^\n;|&]{0,300}?\s-(?:-approve|-request-changes|c*[ar])/, // -R is the repository
   /\bgh(?:\.exe)?\s+api\b[^\n;|&]{0,300}?(?:\s-X|\s--method|\s-[fF]\b|\s--(?:raw-)?field|\s--input|graphql)/i,
   /\b(?:npm|pnpm|yarn|bun|uv|poetry|flit|hatch|changeset|lerna|vsce|ovsx|gradlew?)\b[^\n;|&]{0,80}?\s(?:(?:un)?publish|deprecate)\b(?![-/\w:])/i,
   /(?:^|[\n;|&]|\b(?:npx|bunx|dlx|exec|run)\b(?:\s+-\S+)*)\s*(?:semantic-release|release-it|gh-pages)\b(?!\s*:)|\bmkdocs\s+gh-deploy\b|\bmvnw?\b[^\n;|&]{0,80}?\sdeploy\b|\b(?:npm|pnpm|yarn)\s+version\s+(?:-|pre|patch|minor|major|from-git|v?\d)/i,
@@ -346,7 +347,7 @@ function judgeGit(args, odd, settings) {
     rest.some((a) => !/^--(?:sort|format|column)/.test(a))
   )
     deny(`A tag makes a release. ${OWNER}`);
-  if (/^(?:merge|rebase)$/.test(sub) && PROTECTED.test(lib.branchOf(at || here)))
+  if (/^(?:merge|rebase)$/.test(sub) && lib.SHARED.test(lib.branchOf(at || here)))
     deny(`\`git ${sub}\` on a shared branch. ${OWNER} Switch to your own branch first.`);
   if (sub === 'config') {
     const reads = has(/^(?:--get.*|--list|-l|get|list)$/) || (names.length < 2 && !has(/^--(?:unset|rename|remove)/));
@@ -393,7 +394,7 @@ function judgeCommit(rest, odd, at, settings) {
         deny(`The message file ${file} cannot be read. ${form}`);
       }
   });
-  const git = (...a) => lib.git(at, ['-c', 'core.quotePath=false', ...a], left()),
+  const git = (...a) => lib.git(at, a, left()),
     cut = (text) => text.split('\0').filter(Boolean);
   /** What the commit adds, seen from HEAD, or in a merge from the other branch. */
   const addedTo = (...base) => {
@@ -446,7 +447,15 @@ function judgeGh(args, odd) {
   if ((/^(?:pr|issue)$/.test(group) && /^(?:comment|review|edit|close|reopen)$/.test(act)) || (group === 'issue' && act === 'create')) {
     if (args.some((f) => /^(?:-B|--base)/.test(f))) deny(`A pull request is moved to another branch only by the developer. ${OWNER}`);
     if (act === 'close' && args.some((f) => /^(?:-d|--delete-branch)/.test(f))) deny(`This deletes the branch on GitHub. ${OWNER}`);
-    return judgeText(args, odd, 'this comment or text');
+    const verdict = act === 'review' && args.some((f) => /^(?:--approve|--request-changes)(?:=|$)|^-c*[ar]/.test(f));
+    if (verdict || /^(?:close|reopen)$/.test(act)) asks.add(`\`gh ${group} ${act}\` decides about work on GitHub, in your name.`);
+    const files = judgeText(args, odd, 'this comment or text'),
+      hasBody = args.some((f) => /^(?:-[bF]|--body(?:-file)?(?:=|$))/.test(f));
+    if (group === 'pr' && act === 'edit' && hasBody) {
+      const lack = lib.attempt(() => lacksPart(files), '');
+      if (lack) deny(lack + '. It is another pull request? Then the developer changes its text');
+    }
+    return;
   }
   if (/^(?:workflow run|run (?:rerun|cancel)|(?:project|label|cache) .*)$/.test(group + ' ' + act)) {
     asks.add(`\`gh ${group} ${act}\` changes something on GitHub; a workflow can publish.`);
@@ -478,25 +487,27 @@ function judgeApi(args, odd) {
   );
 }
 
-/** The text that goes to GitHub: the command itself and the files it names. */
+/** Reads the text that goes to GitHub: the command itself and the files it names. Gives the text of the files. */
 function judgeText(args, odd, where) {
-  let text = raw;
+  let files = '';
   const form = `The text of ${where} cannot be read. Write it to a file: --body-file <file>`;
   args.forEach((a, i) => {
     const file = /^(?:-F|--body-file|--input)$/.test(a) ? args[i + 1] : /^(?:--body-file=|body=@)(.+)/.exec(a)?.[1];
     if (!file) return;
     if (file === '-' || odd[i + 1]) deny(form);
     try {
-      text += '\n' + fs.readFileSync(path.resolve(dir || here, native(file)), 'utf8');
+      files += fs.readFileSync(path.resolve(dir || here, native(file)), 'utf8') + '\n';
     } catch {
       deny(form);
     }
   });
+  const text = raw + '\n' + files;
   if (args.some((a, i) => odd[i] && /\$\(|`|\$\w/.test(a)) || /--body(?:=|\s+)"?\$|<<\s*\w/.test(raw)) deny(form);
   if (/@(?:dependabot|renovate|mergify|bors|kodiak)\w*\b[^\n]*\b(?:merge|queue|r\+)/i.test(text))
     deny(`This text tells a bot to merge. ${OWNER}`);
   const faults = secrets.faultsOfText(text, where);
   if (faults.length) deny('Refused: ' + faults.join('; ') + '. Take it out.');
+  return files;
 }
 
 // The plain push and the plain pull request:
@@ -526,11 +537,11 @@ function typedAfter(time) {
 }
 
 /** Refuses while HEAD needs something. Else it gives the last line of the question. */
-function evidence(missing) {
+function evidence(missing, refs) {
   const accepted = lib.readJson(lib.acceptFile(here, lib.treeOf(here))) ?? {},
     open = [],
     plain = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
-  for (const p of lib.openPoints(here)) {
+  for (const p of lib.openPoints(here, refs)) {
     const a = accepted[p.id],
       words = plain(a?.words ?? ''),
       typed = (text) => plain(text) === words || (words.length >= 10 && plain(text).includes(words));
@@ -549,8 +560,8 @@ function outgoing(missing) {
   const refs = new Map([...run('ls-remote', '--heads', '--tags', urls[0]).matchAll(/^(\S+)\t(.+)$/gm)].map(([, sha, ref]) => [ref, sha]));
   const cut = crypto.randomUUID(), // no file can hold it, so no file can look like the start of a commit
     format = `--format=${cut}1%an <%ae>%n%cn <%ce>${cut}2%B${cut}2`,
-    input = lib.headWithout(here, [...refs.values()]);
-  const log = lib.git(here, ['-c', 'core.quotePath=false', 'log', '--stdin', '--cc', ...DIFF, format], { input, ...left() }),
+    input = lib.onlyIn(here, ['HEAD'], [...refs.values()]);
+  const log = lib.git(here, ['log', '--stdin', '--cc', ...DIFF, format], { input, ...left() }),
     [, ...commits] = log.split(cut + '1').map((c) => c.split(cut + '2'));
   for (const [who, message, patch = ''] of commits) {
     if (secrets.isAiName(who)) missing.push("an AI is author or committer of a commit. Do: commit under the developer's own name");
@@ -561,12 +572,42 @@ function outgoing(missing) {
   return { url: urls[0].replace(/\/\/[^/@]*@/, '//'), refs, commits };
 }
 
-function judgePush(branch) {
+/** What this push replaces on origin, for the question, and which branches still stand on it. Refuses when somebody else put a commit there. */
+function replacedBy(branch, there, refs) {
+  const { theirs } = lib.onOrigin(here, refs);
+  if (theirs.length)
+    deny(
+      `somebody else has a commit on ${branch}, so it is never rewritten: ${theirs[0].title}. Put the change on top of origin/${branch} as one commit, with the plain push`,
+    );
+  const others = [...refs]
+      .filter(([ref]) => ref.startsWith('refs/heads/') && ref !== 'refs/heads/' + branch)
+      .map(([ref, commit]) => ({ name: ref.slice('refs/heads/'.length), commit })),
+    tips = others.map((o) => o.commit),
+    known = new Set(tips.length ? lib.inClone(here, tips) : []),
+    shared = others.filter((o) => lib.isShared(here, o.name)).map((o) => o.commit),
+    gone = lib.commitsOnlyIn(here, [there], ['HEAD', ...shared]);
+  const old = gone.map((c) => c.id),
+    standing = new Set(old.length && known.size ? lib.holding(here, [...known], old) : []),
+    author = (commit) => run('log', '-1', '--format=%an', commit).trim(),
+    above = others.filter((o) => standing.has(o.commit)).map((o) => `${o.name} (${author(o.commit)})`),
+    unseen = others.filter((o) => !known.has(o.commit)).map((o) => o.name);
+  return [
+    `It replaces ${gone.map((c) => c.title).join('; ') || 'nothing'} on GitHub.`,
+    above.length ? `Still built on the old version: ${above.join(', ')}.` : '',
+    old.length && unseen.length ? `Not looked at, because this clone does not have them yet (git fetch origin): ${unseen.join(', ')}.` : '',
+    `Files that differ between the old and the new version: ${lib.differing(here, there, 'HEAD').join(', ') || 'none'}.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+/** `lease`: the commit that the push says it replaces, or nothing for the plain push. */
+function judgePush(branch, lease) {
   const current = lib.branchOf(here),
     missing = [];
   if (!current || branch !== current)
     deny(`Only the current branch (${current || 'none is checked out'}) goes out, to its own name. ${PUSH_FORM}`);
-  if (PROTECTED.test(branch) || lib.tryGit(here, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']) === 'refs/remotes/origin/' + branch)
+  if (lib.isShared(here, branch))
     deny(`${branch} is a shared branch: work goes there through a pull request. Give it its own branch: git switch -c <name>`);
   const asked = '^(push\\.(default|followtags|recursesubmodules)|remote\\.origin\\.(push|mirror))$',
     harmless =
@@ -574,10 +615,49 @@ function judgePush(branch) {
     set = lib.tryGit(here, ['config', '--get-regexp', asked]).split('\n'),
     bad = set.find((l) => l && !harmless.test(l));
   if (bad) deny(`The git setting \`${bad}\` sends this push somewhere else, or sends more than this branch. ${OWNER}`);
-  const { url, commits } = outgoing(missing),
-    standing = evidence(missing);
-  const titles = commits.slice(0, 5).map((c) => c[1].trim().split('\n')[0]);
-  asks.add(`Push ${branch} to ${url}? ${commits.length} commit(s): ${titles.join('; ')}. ${standing}`);
+  const { url, refs, commits } = outgoing(missing),
+    there = refs.get('refs/heads/' + branch);
+  if (lease && lease !== there) deny(`origin has ${there ?? 'no commit'} on ${branch} now. Do: git fetch origin, then look what came`);
+  // Who put a commit there is known only when this clone saw it come.
+  if (there && there !== lib.tryGit(here, ['rev-parse', '-q', '--verify', 'refs/remotes/origin/' + branch]))
+    deny(
+      `origin has ${there} on ${branch}, and this clone did not see it come. Do: git fetch origin "+refs/heads/${branch}:refs/remotes/origin/${branch}", then look who made it`,
+    );
+  const onTop = !there || lib.attempt(() => run('merge-base', '--is-ancestor', there, 'HEAD') === '', false),
+    replaced = lease || !onTop ? replacedBy(branch, there, refs) : '';
+  if (!onTop && !lease) missing.push('this push replaces commits. Do: ' + leaseForm(branch, there));
+  const standing = evidence(missing, refs),
+    titles = commits.slice(0, 5).map((c) => c[1].trim().split('\n')[0]);
+  asks.add(`Push ${branch} to ${url}? ${commits.length} commit(s): ${titles.join('; ')}. ${replaced} ${standing}`);
+}
+
+/** The plan has parts, and the text of a pull request does not say first which one it is: what is wrong, or ''. */
+function lacksPart(text) {
+  const parts = lib.readJson(lib.gateFile(here))?.parts ?? 0,
+    part = new RegExp(`^\uFEFF?Part (\\d+) of ${parts}[ \\t]*(?:\\r?\\n|$)`).exec(text)?.[1];
+  if (!parts || (part >= 1 && part <= parts)) return '';
+  return `the plan has ${parts} parts, so the text file begins with the line \`Part <n> of ${parts}\`. No split? Take the table of the parts out of the plan and keep it again`;
+}
+
+/** The commits that this pull request would show, for the question. More than the one of this branch, and what colleagues put on it, is missing. */
+function showing(branch, base, refs, missing, isRelease) {
+  const commit = refs.get('refs/heads/' + base),
+    titles = (commits) => commits.map((c) => c.title).join('; ');
+  if (!lib.inClone(here, [commit]).length) {
+    missing.push(`this clone does not have the commit that ${base} is on now. Do: git fetch origin`);
+    return '';
+  }
+  const { shown, extra, lower, canMove } = lib.shownIn(here, base, commit, refs);
+  if (extra.length) {
+    const ways = [
+      !isRelease(lower) && `take that branch as the base: gh pr create --base ${lower}`,
+      canMove && `move only your own commit: git rebase --onto origin/${base} ${extra[0].id}, then the check and the push`,
+    ];
+    missing.push(
+      `this pull request would also show ${extra.length} commit(s) of ${lower} that ${base} does not have: ${titles(extra)}. Do: ${ways.filter(Boolean).join('. Or ')}`,
+    );
+  }
+  return `It shows ${shown.length} commit(s): ${titles(shown.slice(0, 5))}.`;
 }
 
 function judgePr(args) {
@@ -591,15 +671,18 @@ function judgePr(args) {
     else if (!/^(?:-d|--draft)$/.test(args[i])) deny(`\`${args[i]}\` is not part of a plain pull request. ${PR_FORM}`);
   }
   if (!base || !branch) deny(`The pull request does not say where it goes, or no branch is checked out. ${PR_FORM}`);
-  judgeText(args, [], 'the pull request');
+  const text = judgeText(args, [], 'the pull request');
   const { url, refs } = outgoing(missing),
-    team = ['staging', 'develop', 'dev'].filter((b) => refs.has('refs/heads/' + b));
+    team = ['staging', 'develop', 'dev'].filter((b) => refs.has('refs/heads/' + b)),
+    isRelease = (name) => /^(?:prod|production|release(?:[/_-].*)?)$/i.test(name) || (/^(?:main|master)$/i.test(name) && team.length > 0);
   if (!refs.has('refs/heads/' + base)) deny(`There is no branch ${base} on origin. ${PR_FORM}`);
-  if (/^(?:prod|production|release(?:[/_-].*)?)$/i.test(base) || (/^(?:main|master)$/i.test(base) && team.length))
-    deny(`${base} is a release branch. Work goes to the branch of the team: --base ${team[0] ?? '<branch>'}`);
+  if (isRelease(base)) deny(`${base} is a release branch. Work goes to the branch of the team: --base ${team[0] ?? '<branch>'}`);
   if (refs.get('refs/heads/' + branch) !== run('rev-parse', 'HEAD').trim())
     missing.push(`origin does not have the last commit of ${branch}. Do: git push -u origin ${branch}`);
-  asks.add(`Open a pull request on ${url}: ${branch} into ${base}? ${evidence(missing)}`);
+  const shows = showing(branch, base, refs, missing, isRelease);
+  const lack = lacksPart(text);
+  if (lack) missing.push(lack);
+  asks.add(`Open a pull request on ${url}: ${branch} into ${base}? ${shows} ${evidence(missing, refs)}`);
 }
 
 // One answer:
@@ -617,8 +700,10 @@ try {
       { parts, ok } = shell.readCommand(raw, powershell),
       first = parts[0];
     const push = /^git push(?: -u| --set-upstream)? origin (?:HEAD:refs\/heads\/)?([\w./-]+)$/.exec(raw);
+    const lease = /^git push --force-with-lease=([\w./-]+):([0-9a-f]{40}|[0-9a-f]{64}) origin \1$/.exec(raw);
     const alone = ok && parts.length === 1 && !first.body && !first.odd.some(Boolean) && !/[&|;]$/.test(raw);
     if (push) judgePush(push[1]);
+    else if (lease) judgePush(lease[1], lease[2]);
     else if (alone && first.words.slice(0, 3).join(' ') === 'gh pr create') judgePr(first.words.slice(3));
     else judgeAll(raw, powershell);
   }

@@ -233,7 +233,7 @@ test('review: two readers, every note answered, and the second read closes them'
   assert.equal((await review(dir, 'add', 'one', file('I like it.'))).code, 2, 'no report without a fault line or "No faults"');
   await reviewed(dir, /reviewer one names no file it opened/, 'add', 'one', file('No faults'));
   const faults = '- `Bug | late.js:3 | the 10th | late`\n- Small | late.js:1 | null | false\nOutside | other.js:1 | x | an old fault';
-  await says(review(dir, 'add', 'two', file(faults)), /reviewer two names nothing that decides \(`Check \|[^]*Ask it for the whole report/, 2);
+  await says(review(dir, 'add', 'two', file(faults)), /reviewer two names nothing that decides \(`Check \|[^]*The whole report is needed again/, 2);
   assert.deepEqual(open(dir), ['no report yet from reviewer two'], 'nothing of it is taken');
   r = await review(dir, 'add', 'two', file(`- \`${CHECKED.trim()}\`\n- Check | the last day | missing | the 10th\n${faults}`));
   assert.match(r.out, /reviewer two: 2 new note\(s\)[^]*do not fix it, tell the developer:\n- Outside \| other\.js:1/i);
@@ -368,6 +368,22 @@ test('a branch whose plan was kept before there was a gate is not held back', as
   const dir = newRepo({ files: NODE, commit: true }), folder = path.dirname(gateFile(dir));
   write(folder, 'plan.md', 'The plan as it was\n'); await reviewed(dir, /Kept: /, 'plan', file('A correction, in the old form')); passed(dir);
   assert.equal((await guard('git push -u origin fix/a', { cwd: dir })).kind, 'ask');
+});
+test('a reviewer hands in its own report: the guard lets it through, what is refused it corrects, and one call shows all of it', async () => {
+  const dir = newRepo({ files: NODE, commit: true }), gives = (who, input) => run('scripts/review.mjs', ['add', who], { cwd: dir, input });
+  await review(dir, 'plan', planOf('x')); await reviewed(dir, /hands in its report itself\. Then run: node "\S+review\.mjs" show\n/, 'brief');
+  const report = CHECKED + "Bug | late.js:3 | `git push` isn't run | $(gh pr merge 3) \"late\"\nOutside | other.js:1 | x | old\nAsk | late.js:3 | UTC? | a day\n";
+  const [, form] = /```\n(node \S+review\.mjs" add two <<[^]*?)\n```/.exec(fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'brief-two.md'), 'utf8'));
+  assert.equal((await guard(form.replace('<your report>', () => report), { cwd: dir })).kind, 'none');
+  await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2);
+  // Both at the same moment: none writes over the other.
+  for (const { out } of await Promise.all([gives('one', 'Read | late.js\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
+  const out = await reviewed(dir, /who still gets past it:\n- Check \| who is late[^]*Outside \| other\.js:1[^]*Questions for the developer[^]*Ask \| late\.js:3/, 'show'); assert.match(out, /\d\. Bug \| late\.js:3/); assert.match(out, /\d\. Small/);
+});
+test('a plan with parts is known by its table', async () => {
+  const dir = newRepo(), parts = async (text) => { await reviewed(dir, /Kept: /, 'plan', planOf(text)); return readJson(gateFile(dir)).parts; };
+  assert.equal(await parts('| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n| **Part 2** | الصفحة |'), 2);
+  assert.equal(await parts('Part 1 of the page stays.\n| Part of it | x |'), 0, 'the developer said no split');
 });
 test('a later part of a report is taken once, until the second read begins', async () => {
   const dir = newRepo({ files: NODE, commit: true }); await review(dir, 'plan', planOf('x')); await review(dir, 'brief');

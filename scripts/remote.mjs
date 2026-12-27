@@ -122,7 +122,7 @@ async function choose(top, room, fits) {
 
 /** The last commit, as a bundle of what is missing there. */
 function bundleOf(top, known) {
-  const input = lib.headWithout(top, known),
+  const input = lib.onlyIn(top, ['HEAD'], known),
     make = () => spawnSync('git', ['bundle', 'create', '-q', '-', '--stdin'], { cwd: top, input, maxBuffer: 1e9, windowsHide: true });
   return git(top, ['rev-list', '-n1', '--stdin'], { input }).trim() && make().stdout.toString('base64');
 }

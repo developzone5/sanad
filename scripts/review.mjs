@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
-const USAGE = `plan <file> [<file with the ticket and the developer's words>] | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> <file> | show
+const USAGE = `plan <file> [<file with the ticket and the developer's words>] | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
 done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
-answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read> "<words the developer typed>"`;
+answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read|one|base> "<words the developer typed>"`;
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { changedSince, isCode, isTest, PROSE, sameKind } from './check.mjs';
 import { cellsOf, pageOf } from './html.mjs';
 import * as lib from './lib.mjs';
+import { claim } from './room.mjs';
 
 const { dirty, git, readJson, stateDir, tryGit } = lib;
 const args = process.argv.slice(2),
@@ -32,6 +33,10 @@ const place = (kind, who) => `${folder}/${kind}-${who}.md`,
   ticketFile = folder + '/ticket.md',
   gateFile = lib.gateFile(top),
   planPlaces = `${planFile}\nIts page: ${pathToFileURL(planPage)}`;
+// Two reviewers may hand in at the same moment: one waits for the other.
+fs.mkdirSync(path.dirname(file), { recursive: true });
+for (const end = Date.now() + 60_000; !claim(file + '.lock'); await lib.sleep(50))
+  if (Date.now() > end) fail('another review command is still at work. Try again');
 let review = readJson(file);
 const save = () => lib.writeJson(file, review);
 const textOf = (from) => lib.textOf(from).trim();
@@ -43,8 +48,7 @@ const given = (from) => {
   if (!inside.startsWith('..') && !path.isAbsolute(inside)) fail(`${from} lies in the project. Write it into a folder outside`);
   return text;
 };
-const keep = (from, to) => {
-  const text = given(from);
+const keep = (text, to) => {
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(to, text + '\n');
 };
@@ -57,7 +61,7 @@ const writePage = (name, text, ...pictures) => {
 };
 const promptOf = (name) => textOf(`${lib.ROOT}/agents/reviewer-${name}.md`).replace(/^---[^]*?\n---\s+/, '');
 /** The lines that git gives, with every file name as it is. */
-const list = (args) => git(top, ['-c', 'core.quotePath=false', ...args]).match(/.+/g) ?? [];
+const list = (args) => lib.linesOf(top, args);
 
 function diffText(from, to) {
   const files = git(top, ['diff', '--name-only', '-z', from, to]).split('\0'),
@@ -73,7 +77,22 @@ function diffText(from, to) {
   );
 }
 const helper = (who, prompt) =>
-  `Start the helper sanad:reviewer-${prompt} in the background with this message: "Read the brief ${place('brief', who)} and report."\n  Save its answer, word for word, in a file and run: ${me} add ${who} <that file>${prFlag}`;
+  `Start the helper sanad:reviewer-${prompt} in the background with this message: "Read the brief ${place('brief', who)} and report."\n  It hands in its report itself. Then run: ${me} show${prFlag}\n  Its answer is the report instead? Save it, word for word, in a file and run: ${me} add ${who} <that file>${prFlag}`;
+/** How a reviewer hands in its report. */
+const handIn = (who) => `## Hand in your report
+
+Run this in the project folder, with your whole report in the middle:
+
+\`\`\`
+${me} add ${who}${prFlag} <<'SANAD_REPORT'
+<your report>
+SANAD_REPORT
+\`\`\`
+
+It refuses something: correct the report and hand in all of it again. Then answer with one line, \`Handed in\`.
+The command cannot run here? Answer with the whole report.
+
+`;
 
 const GUIDE =
     /(?:^|\/)(?:(?:AGENTS|CLAUDE|CONTRIBUTING|README|TESTING|DESIGN|STYLE\w*|CONVENTIONS)\.\w+|\.cursorrules)$|^\.(?:claude|cursor|github)\/(?:rules|(?:copilot-)?instructions)/i,
@@ -177,7 +196,7 @@ function hand(readers, text, commit, also = '') {
   for (const name of [...old, folder + '/page.md', folder + '/page.html']) fs.rmSync(name, { force: true });
   Object.assign(review, { waiting: [], asked: { commit, tree: lib.treeOf(top, commit) } });
   for (const [who, prompt] of readers) {
-    fs.writeFileSync(place('brief', who), `# Brief\n\nCommit ${commit}\n\n${also}${text}\n`);
+    fs.writeFileSync(place('brief', who), `# Brief\n\nCommit ${commit}\n\n${handIn(who)}${also}${text}\n`);
     review.waiting.push('reviewer ' + who);
     say(helper(who, prompt));
   }
@@ -186,17 +205,26 @@ function hand(readers, text, commit, also = '') {
 
 /** The lines of a report, without the marks of a list or of code around them. */
 const linesOf = (text) => text.split(/\r?\n/).map((l) => l.replace(/^[\s>*`-]+|[\s*`]+$/g, ''));
-
-/** Takes in a report: new notes, and in the second read a verdict on each earlier one. Of a later part only the new lines count. */
+const WHOLE = 'The whole report is needed again, with these lines';
+const has = (lines, name) => lines.some((l) => new RegExp(`^${name}\\W*\\|`, 'i').test(l));
+/** What decides something, as the reviewers named it. */
+const checksOf = () => [
+  ...new Set(review.reads.flatMap((r) => linesOf(textOf(place('report', r.who)))).filter((l) => /^Check\W*\|/i.test(l))),
+];
+/**
+ * Takes in a report: new notes, and in the second read a verdict on each earlier one. Of a later part only the new lines count.
+ * Without a file it comes from the reviewer itself, on standard input.
+ */
 function add(who, from) {
   const name = 'reviewer ' + who,
-    text = given(from),
+    text = from ? given(from) : textOf(0),
     lines = linesOf(text),
     later = !review?.waiting.includes(name),
     begun = review?.waiting.concat(review.reads.map((r) => r.who)).some((w) => /again/.test(w));
   if (later && (begun || !review?.reads.some((r) => r.who === who)))
     fail(`no report of ${name} is awaited${begun ? ': the second read has begun' : ''}`);
-  if (!later) keep(from, place('report', who));
+  if (!text) fail('no report came on standard input');
+  if (!later) keep(text, place('report', who));
   const plain = (l) => l.toLowerCase().replace(/\s+/g, ' '),
     known = new Set(later ? [...review.notes.map((n) => n.text), ...review.outside].map(plain) : []),
     fresh = (type) => lines.filter((l) => type.test(l) && !known.has(plain(l)));
@@ -207,16 +235,14 @@ function add(who, from) {
   const asked = who === 'again' ? review.notes.filter((n) => !n.closed && n.answer) : [],
     silent = asked.filter((n) => !verdicts.has(n.id));
   if (silent.length)
-    fail(
-      `the report says nothing about note ${silent.map((n) => n.id).join(', ')}; ask the reviewer for \`Closed <n>\` or \`Open <n> | <why>\``,
-    );
+    fail(`the report says nothing about note ${silent.map((n) => n.id).join(', ')} (\`Closed <n>\` or \`Open <n> | <why>\`). ${WHOLE}`);
   const other = later ? /^(?:No faults\b|\w+\W*\|)/i : /^No faults\b/i;
   if (![...found, ...outside, ...asked].length && !lines.some((l) => other.test(l)))
     fail(`the answer of ${name} is no report: it has neither a fault line nor "No faults"`);
-  if (!later && (who === 'two' || (who === 'one' && review.alone)) && !lines.some((l) => /^Check\W*\|/i.test(l)))
-    fail(
-      `${name} names nothing that decides (\`Check | <what is decided> | ...\`). Ask it for the whole report with these lines, and add that one`,
-    );
+  if (!later && (who === 'two' || (who === 'one' && review.alone)) && !has(lines, 'Check'))
+    fail(`${name} names nothing that decides (\`Check | <what is decided> | ...\`). ${WHOLE}`);
+  const unread = !later && who !== 'two' && !has(lines, 'Read') && `${name} names no file it opened (\`Read | <files>\`). `;
+  if (unread && !from) fail(unread + WHOLE);
   for (const n of asked) {
     const [, verdict, , why] = verdicts.get(n.id);
     if (/closed/i.test(verdict)) n.closed = true;
@@ -233,8 +259,8 @@ function add(who, from) {
   say(
     `${name}: ${found.length} new note(s)${asked.length ? `, ${asked.filter((n) => n.closed).length} of ${asked.length} earlier notes closed` : ''}.`,
   );
-  if (!later && who !== 'two' && !lines.some((l) => /^Read\W*\|/i.test(l)))
-    say(`${name} names no file it opened (\`Read | <files>\`). Ask it.`);
+  if (!from) return say('Kept. Answer with one line.');
+  if (unread) say(unread + 'Ask it.');
   show();
 }
 
@@ -242,6 +268,8 @@ function show() {
   const open = (review?.notes ?? []).filter((n) => !n.closed),
     [questions, outside] = [true, false].map((ask) => (review?.outside ?? []).filter((l) => /^Ask/i.test(l) === ask));
   if (!pr) say(textOf(planFile) ? 'The plan of this branch: ' + planPlaces : 'No plan is kept for this branch yet.');
+  const checks = !review || review.reads.some((r) => r.who === 'again') ? [] : checksOf();
+  if (checks.length) say('What decides, and who still gets past it:\n- ' + checks.join('\n- '));
   for (const n of open)
     say(`${n.id}. ${n.text}${n.answer ? '\n   answered: ' + n.answer : ''}${n.reply ? '\n   the reviewer keeps it open: ' + n.reply : ''}`);
   if (outside.length) say('Older than this change or outside the ticket. Do not fix it, tell the developer:\n- ' + outside.join('\n- '));
@@ -269,7 +297,7 @@ function brief(ticketOfPr) {
     git(top, ['fetch', '-q', 'origin']);
     git(top, ['fetch', '-q', 'origin', base, `pull/${pr}/head`]);
     review = { ...fresh, title };
-    if (ticketOfPr) keep(ticketOfPr, ticketFile);
+    if (ticketOfPr) keep(given(ticketOfPr), ticketFile);
     else fs.rmSync(ticketFile, { force: true }); // the one of an earlier read
     const from = git(top, ['merge-base', 'origin/' + base, head]).trim(),
       change = diffText(from, head),
@@ -320,8 +348,9 @@ function brief(ticketOfPr) {
   const migration = changedSince(top, shared.sha).find((f) => /\.sql$|(^|\/)migrations?\//i.test(f));
   if (migration) fail(`a migration is no Small task (${migration}). Run it without --small`);
   review.alone = true;
-  const jobs = 'Your report: the `Read` line, then the `Check` lines, then the faults of both jobs.';
-  hand(both.slice(0, 1), change, commit, `${about}## You are the only reviewer, so you do this job too\n\n${jobs}\n\n${promptOf('two')}\n\n`);
+  const jobs = 'Your report: the `Read` line, then the `Check` lines, then the faults of both jobs.',
+    also = `${about}## You are the only reviewer, so you do this job too\n\n${jobs}\n\n${promptOf('two')}\n\n`;
+  hand(both.slice(0, 1), change, commit, also);
 }
 
 /** Does this reason name a line of a file that is there: in the code that was read, or the kept plan or ticket? */
@@ -364,6 +393,8 @@ const examples = (text, told) =>
 function plan(from, ticket) {
   const text = given(from),
     old = textOf(planFile) && !readJson(gateFile), // it was kept before there was a gate, so it goes on without one
+    /** The table of a split: each row begins with the number of its part. */
+    parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
     absent = [...'1234567'].filter((n) => !new RegExp(`^(?:#+\\s*|\\*\\*)+${n}[.)]`, 'm').test(text)),
     faults = [
       /(?:localhost|127\.0\.0\.1):\d|\/\/(?:localhost|127\.0\.0\.1)/.test(text) && 'it holds a local address. Take it out',
@@ -371,8 +402,8 @@ function plan(from, ticket) {
       !old && absent.length && `its parts are headings with a number, 1 to 7. Missing: ${absent.join(', ')}`,
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
-  if (ticket) keep(ticket, ticketFile);
-  if (!old) lib.writeJson(gateFile, { done: false, pictures: path.dirname(path.resolve(from)) });
+  if (ticket) keep(given(ticket), ticketFile);
+  if (!old) lib.writeJson(gateFile, { done: false, pictures: path.dirname(path.resolve(from)), parts });
   writePage('plan', text, path.dirname(from));
   say('Kept: ' + planPlaces);
 }
@@ -430,8 +461,7 @@ function done(from) {
 /** The page of a pull request: all that was found, so what the short answer leaves out does not disappear. */
 function answerPage(from) {
   if (review?.waiting.length !== 0) fail('both reports come first');
-  const reports = ['one', 'two'].flatMap((who) => linesOf(textOf(place('report', who)))),
-    small = review.notes.filter((n) => lib.isSmall(n) && !n.answer).length,
+  const small = review.notes.filter((n) => lib.isSmall(n) && !n.answer).length,
     table = (name, head, lines) =>
       `## ${name}\n\n${lines.length ? [head, head.replace(/[^|]+/g, '---'), ...lines].map((line) => `| ${line} |`).join('\n') : 'None.'}`;
   const text = [
@@ -443,7 +473,7 @@ function answerPage(from) {
     ),
     table('Questions, and what is older or outside the ticket', 'Kind | Where | What | Result', review.outside),
     '## Comments of colleagues\n\n' + given(from),
-    table('What decides', 'Kind | What | Where | Who still gets past it', [...new Set(reports.filter((l) => /^Check\W*\|/i.test(l)))]),
+    table('What decides', 'Kind | What | Where | Who still gets past it', checksOf()),
   ];
   say(`${small} small note(s) stand. All is on the page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
 }
