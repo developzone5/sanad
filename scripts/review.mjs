@@ -401,6 +401,18 @@ const examples = (text, told) =>
     return told && !isFull(cellsOf(line.slice(begin.length))) ? [] : (begin.match(/E\d+/g) ?? []);
   });
 
+/** What code says when there is nothing. */
+const NOTHING = /\b(?:null|undefined|None|nil|NaN)\b|\{\s*\}|\[\s*\]/g;
+/** The examples whose result only a programmer reads, such as `200, null`: no word in it says what somebody sees. */
+const unreadable = (text) =>
+  text.split('\n').flatMap((line) => {
+    const numbers = examples(line),
+      result = numbers.length ? (cellsOf(line).at(-1) ?? '') : '',
+      rest = result.replace(NOTHING, '');
+    return rest !== result && !/\p{L}{2}/u.test(rest.replace(/\b(?:and|or|OK)\b/gi, '')) ? numbers : [];
+  });
+const READABLE = ': the result says only what the code answers. Tell in words what somebody sees: "the form stays empty (200, null)"';
+
 /** The fields of the task, as the page names them in English and in Arabic. */
 const FIELDS = [
   ['Who', 'من'],
@@ -489,6 +501,9 @@ function lacksOf(text) {
     if (gone.length)
       faults.push(`${decision[from].replace(/^#+\s*/, '').slice(0, 60)}: it lacks ${gone.map((it) => it.join(' ')).join(', ')}`);
   }
+
+  const codes = unreadable((partOf(lines, 6) ?? []).join('\n'));
+  if (codes.length) faults.push(codes.join(', ') + READABLE);
   return faults;
 }
 
@@ -587,6 +602,7 @@ function done(from) {
     ...points.map((p) => `${p.what}. Do: ${p.how}`),
     ...(read ? [] : [`the second read. Do: ${me} brief --again`]),
     ...lacks([...new Set(examples(kept))], (e) => tried.includes(e), ': | E1 | what was seen, or "not tried" and why |'),
+    ...lacks(unreadable(part), () => false, READABLE),
     ...lacks(
       (review?.notes ?? []).map((n) => n.id),
       (id) => numbers.includes(id),

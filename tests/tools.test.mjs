@@ -350,6 +350,15 @@ test('review plan names at once all that the form lacks: a field, the place of a
   await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /its parts are headings with a number[^\n]*Missing: 1, 2, 3, 5, 6\n$/, 2);
   await says(review(dir, 'plan', file(PLAN_AR.replace('// يوم 11 بعد يوم 10، فهو متأخر', '// day 11 is late'))), /a comment in Arabic: if \(day > 10\)/, 2);
 });
+test('a result that only a programmer reads is sent back, and the words of the form are Arabic on an Arabic page', async () => {
+  const dir = newRepo(), rows = (...results) => PLAN_AR.replace(EXAMPLES, results.map((r, i) => `| E${i + 1} | البريد null | ${r} |\n`).join(''));
+  await says(review(dir, 'plan', file('# التأخر\n' + rows('200 وnull', '`200` and `null`', 'None', '[]', 'النموذج فارغ (200، null)', '115.00', '0', 'OK'))), /not kept:\n- E1, E2, E3, E4: the result says only what the code answers\.[^\n]*\n$/, 2);
+  const split = '\nيصل مع Part 2، والملف `Part 2.md`.\n\n| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n\n```json\n{ "a": "Part 3" }\n```\n\n## 5. الملفات';
+  const page = async (plan) => fs.readFileSync(new URL(/file:\S+/.exec(await reviewed(dir, /Kept: /, 'plan', file(plan)))[0]), 'utf8'), ar = await page('# التأخر\n' + rows('النموذج فارغ').replace('\n## 5. الملفات', split));
+  for (const part of ['<p dir="rtl"><bdi>بلا رابط: طلب في المحادثة</bdi></p>', '<bdi>يصل مع الجزء 2، والملف</bdi> <code>Part 2.md</code>', '<td dir="rtl"><bdi>الجزء</bdi> 1</td>', 'Part 3']) assert.ok(ar.includes(part), part + '\n' + ar);
+  assert.doesNotMatch(ar, /No link/); assert.equal(readJson(gateFile(dir)).parts, 1, 'the plan itself keeps the words of the form');
+  assert.match(await page('# Late\n' + PLAN.replace('[TICKET-7](https://example.com/TICKET-7)', 'No link: a chat about Part 1')), /No link: a chat about Part 1/);
+});
 test('the page shows the first four parts and folds the others, with its colors, and each explanation stands below its line of code, in the direction of the page', async () => {
   const pageOf = async (plan) => fs.readFileSync(new URL(/file:\S+/.exec(await says(review(newRepo(), 'plan', file(plan)), /Kept: /, 0))[0]), 'utf8'),
     [en, ar] = await Promise.all([pageOf('# Late\n' + PLAN), pageOf('# التأخر\n' + PLAN_AR)]);
@@ -501,7 +510,7 @@ test('the gate at the end names all that is missing at once; a whole part passes
   passed(dir); await push('deny', /Not yet:\n1\. the hand-over did not pass its gate[^\n]*What was done[^\n]*done <file>[^\n]*$/);
   writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true, notes: [1, 2].map((id) => ({ id, text: 'Small | late.js:1 | a | b' })) });
   const part = '## ما تم\n| E1 | مقبول |\n| E2 | لم يُجرَّب: لا توجد ساعة |\n| 1، 2 | الاسم | غير واضح | اسم جديد | late.js:1 |\n', way = 'http://localhost:4100/loans (student, try), http://localhost:4100/login.\n| 1 | اضغط | تظهر القائمة |\n### ملاحظات\nلا شيء\n### الكود\n| الملف | قبل | الآن |\n|---|---|---|\n| `a.js` | `one` | `two` |\n\n✔ كل ما طُلب\n\n✘ لا شيء';
-  await done(part, /Missing:\n- a\.js: [^]*\n- http:\/\/localhost:4100\/loans: the link/, 2); await done(part + way + '\n| 2 | a | b |\n| 3 | a | b |\n| 4 | a | b |', /4 steps are too many: three at most/, 2);
+  await done(part.replace('| مقبول |', '| 200 وnull |'), /- E1: the result says only what the code answers/, 2); await done(part, /Missing:\n- a\.js:[^]*\n- http:\/\/localhost:4100\/loans: the link/, 2); await done(part + way + '\n| 2 | a | b |\n| 3 | a | b |\n| 4 | a | b |', /4 steps are too many: three at most/, 2);
   const link = /Its page: (\S+)/.exec(await done(part + way, /hand-over is complete\.\n[^]*End your turn now\.[^]*- student: http:\/\/localhost:4100\/loans \(sign in at http:\/\/localhost:4100\/login\)[^]*its last line: Write push when you have tried it\.\s*$/, 0))[1], html = fs.readFileSync(new URL(link), 'utf8');
   assert.ok(html.indexOf('>1. ') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('>2. '), html);
   const [shown, ...folded] = html.split('<details>'); assert.match(shown, /4100\/loans/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time', '5. Files that change', '6. All examples']);
