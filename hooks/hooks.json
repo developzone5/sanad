@@ -1,79 +1,20 @@
 {
-  "description": "Sanad's guards, and the rulebook (CLAUDE.md) for every session and helper agent.",
+  "description": "Sanad: one page for each session, one guard for each shell command.",
   "hooks": {
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "Bash(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/second-pc-guard.js"], "timeout": 20 }
-        ]
-      },
-      {
-        "matcher": "PowerShell",
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/policy-guard.js"], "timeout": 25, "statusMessage": "policy-guard: checking the command against CLAUDE.md rules..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/precommit-guard.js"], "timeout": 30, "statusMessage": "precommit-guard: scanning any commit/push for secrets + AI attribution..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/csharpier-guard.js"], "if": "PowerShell(git*)", "timeout": 90, "statusMessage": "Checking CSharpier formatting on the .cs files in this commit/push..." },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/second-pc-guard.js"], "timeout": 20 }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell",
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/check-lock-guard.js"], "timeout": 15, "statusMessage": "check-lock-guard: is a source-bound check running on this repository?" }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/stop-gate.js"], "timeout": 20, "statusMessage": "Checking Definition-of-Done gate..." }
-        ]
-      },
-      {
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
-        ]
-      }
-    ],
     "SessionStart": [
       {
-        "matcher": "startup|resume|clear|compact",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "1"], "timeout": 15 },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "2"], "timeout": 15 },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "3"], "timeout": 15 }
-        ]
-      },
-      {
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/session-start.js"], "timeout": 45, "statusMessage": "Reading git/PR state..." }
-        ]
-      },
-      {
-        "matcher": "startup",
-        "hooks": [
-          { "type": "command", "command": "echo 'Sanad machine check (Node.js, then Git; a missing version line means that tool is missing):'; node --version; git --version; echo 'If Node.js or Git is missing: tell the developer in one line and offer the official install command, run only after the developer says yes. Node.js 20 or newer: Windows winget install OpenJS.NodeJS.LTS; macOS brew install node (or the installer from nodejs.org); Linux the system package manager or nodejs.org. Git: Windows winget install Git.Git; macOS xcode-select --install; Linux the system package manager (for example sudo apt install git).'", "timeout": 20, "statusMessage": "Checking Node.js and Git..." }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/page.mjs", "0"] },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/page.mjs", "1"] },
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/page.mjs", "2"] }
         ]
       }
     ],
-    "UserPromptSubmit": [
+    "PreToolUse": [
       {
+        "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-switch.js"], "timeout": 10 },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/welcome.js"], "timeout": 10 }
-        ]
-      }
-    ],
-    "SubagentStart": [
-      {
-        "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "1"], "timeout": 15 },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "2"], "timeout": 15 },
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/sanad-context.js", "3"], "timeout": 15 }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"], "timeout": 60, "onFailure": "block" }
         ]
       }
     ]

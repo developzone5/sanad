@@ -1,12 +1,13 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "sanad",
+  "description": "Sanad takes a ticket to a reviewed pull request in Claude Code: a plan you approve, independent reviewers, a link to try the app, and no push without your yes.",
   "owner": { "name": "developzone5" },
   "plugins": [
     {
       "name": "sanad",
       "source": "./",
-      "description": "A gated engineering loop for Claude Code and Codex. Nothing ships without proof."
+      "description": "Sanad takes a ticket to a reviewed pull request in Claude Code: a plan you approve, independent reviewers, a link to try the app, and no push without your yes."
     }
   ]
 }

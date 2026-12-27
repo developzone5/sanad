@@ -2,8 +2,8 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "sanad",
   "displayName": "Sanad",
-  "version": "1.6.5",
-  "description": "A gated engineering loop for Claude Code and Codex. Nothing ships without proof.",
+  "version": "2.0.0",
+  "description": "Sanad takes a ticket to a reviewed pull request in Claude Code: a plan you approve, independent reviewers, a link to try the app, and no push without your yes.",
   "author": { "name": "developzone5" },
   "repository": "https://github.com/developzone5/sanad",
   "license": "MIT"
