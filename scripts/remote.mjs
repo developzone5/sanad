@@ -437,10 +437,7 @@ async function appIsUp(commit) {
 const PYTHON = /^(?:python3?|py|uv|poetry|uvicorn|gunicorn|celery|flask|alembic|pytest) |^\S*\.venv\b/,
   NODE = /^(?:node|npm|npx|pnpm|yarn|bun) /,
   LITERAL = /`(?:\\[^]|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-/**
- * What a command or a start file needs, from its own words alone. The files that changed say nothing here: they may run in a
- * container. So does all that stands behind the word docker.
- */
+/** What a command or a start file needs, from its own words alone. What stands behind the word docker runs in a container. */
 export function needsOf(command, start = '', folder = '') {
   // The name of a service, and what it builds and runs, say nothing about this PC.
   const inside = (call) => call.replace(/^service\([^,)]*/, '').replace(/\b(?:build|run):\s*(["'`])[^]*?\1/g, ''),
@@ -598,17 +595,19 @@ function fillOf(args, top) {
     inside = path.relative(top, path.resolve(file)).replaceAll('\\', '/'), // a file of the project is the same one in each of its folders
     place = hash(/^\.\.|^\/|:/.test(inside) ? path.resolve(file) : inside),
     it = { always, service, name: plain === base ? base : `${hash(base)}-${plain}`, place, text };
-  // The corrected file of a later task lies elsewhere, and so does another file with the same name. Only the caller knows which it is.
+  // The corrected file of a later task lies elsewhere, and so does another file with the same name.
   if (!args.includes('--instead') && lib.isTaken(top, it))
     throw new Error(
       `nothing is filled in: other data is kept as ${base}, from another folder. This is the corrected file: add --instead. It is something else: give the file another name`,
     );
   return it;
 }
-/** `app wait`: the pages that the developer will open, each with its role and the words that only it shows. */
+/** `app wait`: the pages to open, each with its role and the words that only it shows. */
 function pagesOf(words) {
   const pages = [];
-  for (let i = 0; i < words.length; i += 3) pages.push({ role: words[i], path: words[i + 1], shows: words[i + 2] });
+  // Git Bash turns /loans into C:/Program Files/Git/loans.
+  const own = (at) => at?.replace(/^[a-z]:\/.*?\/Git(?=\/)/i, '');
+  for (let i = 0; i < words.length; i += 3) pages.push({ role: words[i], path: own(words[i + 1]), shows: words[i + 2] });
   const wrong = pages.find((page) => !/^\//.test(page.path ?? '') || !/[\p{L}\p{N}]/u.test(page.shows ?? ''));
   if (wrong) throw new Error(`a page to open needs three things: <role> <path that begins with /> "<words that only this page shows>"`);
   return pages;

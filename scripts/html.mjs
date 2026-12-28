@@ -16,7 +16,7 @@ const ARABIC = /(?<=\()[^()A-Za-z]*\p{scx=Arabic}[^()A-Za-z]*(?=\))|\p{scx=Arabi
 const LATIN =
   /(?:(?<=^|[\s(«"'])[.@#$~/\\-]+)?(?:\d[\d.,]*)?[A-Za-z](?:[^\p{scx=Arabic}()]|\([^\p{scx=Arabic}()]*\))*|(?<![\d.,])[+−-]?\d+(?:[-–+/]\d+)+%?|(?<![\d.,])[+−-]\d[\d.,]*%?|\d[\d.,]*%/gu;
 
-/** The words for the signs of a plan, by the part where they stand. The row of the side says which language the plan is in. */
+/** The words for the signs of a plan, by part. The row of the side says which language it is in. */
 const SAYS = {
   side: {
     0: { '✔': 'Closed', '✘': 'Left', was: 'Before', now: 'Now' }, // in "What was done"
@@ -38,11 +38,11 @@ const SAYS = {
 /** The row of the task that says which side changes, and how a text names each side. */
 const SIDE_ROW = /^\s*\|[\s*]*(?:Side|الجهة)[\s*:]*\|/i;
 const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
-/** The class of a line that begins with a sign: page.css gives each its place and its color. */
+/** The class of a line that begins with a sign. */
 const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '§': 'said' };
 const GOOD = { '✔': 'good', '✘': 'bad', '+': 'good', '-': 'bad' };
 const SIGN = /^[\s*_]*([✘★✔§])\uFE0F?[\s*_:]*(.*)$/u;
-/** The line of a task without a ticket, as the form names it and as an Arabic page shows it. */
+/** The line of a task without a ticket. */
 const NO_LINK = /^(\W*)(?:No link|بلا رابط):/i;
 /** A line that is only a link or an address. */
 const ONLY_LINK = /^\s*(?:\[[^\]]+\]\([^\s()]+\)|https?:\/\/\S+)[\s.]*$/;
@@ -106,7 +106,7 @@ export function explained(line, arabic) {
 }
 /** The number of a part, from its heading: `## 3. The solution`. */
 const numberOf = (line) => Number(/^##?\s+\**(\d+)[.)]/.exec(line)?.[1] ?? 0);
-/** The parts of a text, each with its heading as the first line. A # in a block of code begins none. */
+/** The parts of a text, each with its heading as the first line. */
 export function partsOf(lines) {
   const parts = [[]];
   let inCode = false;
@@ -174,7 +174,7 @@ export function pageOf(markdown, ...folders) {
   const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
     classed = (kind) => (kind ? ` class="${kind}"` : '');
-  /** The words that the form fixes in English, in Arabic on an Arabic page. Code, addresses and file names stay. */
+  /** The words that the form fixes in English, in Arabic on an Arabic page. */
   function inArabic(lines) {
     let inCode = false;
     return lines.map((line) => {
@@ -185,13 +185,13 @@ export function pageOf(markdown, ...folders) {
         .replace(/`[^`]*`|\]\([^)]*\)|\bPart (\d+)\b/g, (all, number) => (number ? `الجزء ${number}` : all));
     });
   }
-  /** What stands at one place in one moment of the example, `B · ✘ C (an old copy)`: a tile for each thing, colored by its sign. */
+  /** One place in one moment, `B · ✘ C (an old copy)`: a tile for each thing. */
   const tiles = (cell) =>
     cell.split('·').map((it) => {
       const [, sign, text, note] = /^\s*([✘✔]?)\uFE0F?\s*(.*?)\s*(\([^()]*\))?\s*$/u.exec(it);
       return (text && tag('b', text, inline(text)).replace('<b', `<b${classed(GOOD[sign])}`)) + (note ? tag('i', note, inline(note)) : '');
     });
-  /** What Sanad saw when it tried an example, `| E1 | ✔ what was seen |`: it goes to the row of the example. */
+  /** What Sanad saw when it tried an example. */
   const seen = new Map();
   function row(line, name, part) {
     const [first, ...more] = cellsOf(line).map((cell) => cell.replaceAll('\\|', '|')),
@@ -204,7 +204,7 @@ export function pageOf(markdown, ...folders) {
     return `<tr class="try ${GOOD[sign] ?? ''}"><td>${first}</td>${more.map((it) => cell(it)).join('')}${cell(last, text ? tag('small', text, inline(text)) : '')}</tr>`;
   }
 
-  /** `part`: the number of the part that these lines stand in. `inside`: they belong to a point of a list. */
+  /** `part`: its number. `inside`: the lines belong to a point of a list. */
   function blocks(lines, part = 0, inside = false) {
     const take = (fits) => {
       const end = lines.findIndex((line) => !fits(line));
@@ -307,7 +307,7 @@ export function pageOf(markdown, ...folders) {
     }
     return `<details class="file"><summary><b dir="ltr">${words(own)}</b><small dir="ltr"><ins>+${size.plus}</ins> <del>−${size.minus}</del></small><small dir="ltr">${words(folder ?? '')}</small>${told('was', was)}${told('now', now)}</summary>${html && `<div class="code">${html}</div>`}</details>`;
   }
-  /** `front-end: only the page of loans`: each side as a colored word, then what is said about it. Another word, such as mobile, stays as it is. */
+  /** `front-end: only the page of loans`: each side as a colored word, then what is said about it. */
   function sidesOf(text) {
     const [, names, more = ''] = /^([^:]*):?\s*(.*)$/.exec(text),
       known = Object.keys(SIDES).filter((side) => SIDES[side].test(names)),
