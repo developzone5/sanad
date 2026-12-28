@@ -31,7 +31,7 @@ An invented example, from a library:
 1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page. One real example goes through it: the problem in plain words, how the code works before the change and where it goes wrong, the code before and after with a sentence for each line, and what you must decide, with what happens if you say yes or no. The rest is folded away: the files, all examples, the time.
    - E1: the book is due on the 10th, extended on the 10th. New date: the 17th.
    - E2: the same book, extended on the 11th. Refused, because it is late.
-2. **Your go.** You read, ask, and correct. Sanad waits. Only a small task with nothing uncertain shows its plan and goes on. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
+2. **Your go.** You read, ask, and correct. Sanad waits, in a small task too, and no commit passes before your answer. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
 3. **The build.** Sanad writes the code and the tests, the way your project does it.
 4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile a third helper starts your app with throwaway data and tries E1 and E2.
 5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it, and write `push`.
@@ -406,7 +406,7 @@ Only the owner raises a size limit in `tests/limits.test.mjs`.
 1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة يمر فيها مثال حقيقي واحد: المشكلة بكلمات بسيطة، وكيف يعمل الكود قبل التعديل وأين الخطأ، والكود قبل وبعد مع شرح لكل سطر، وما تقرره أنت، وماذا يحدث إذا قلت نعم أو لا. والباقي مطوي: الملفات وكل الأمثلة والوقت.
    - المثال الأول: موعد الكتاب يوم 10، والتمديد يوم 10. الموعد الجديد يوم 17.
    - المثال الثاني: الكتاب نفسه، والتمديد يوم 11. يُرفض، لأنه متأخر.
-2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر. المهمة الصغيرة الواضحة وحدها تعرض خطتها ثم تكمل. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
+2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر، حتى في المهمة الصغيرة، ولا يحفظ أي تعديل في Git قبل ردك. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
 3. **البناء.** يكتب سند الكود والاختبارات بطريقة مشروعك.
 4. **المراجعان.** لم يكتبا الكود. الأول يسأل: هل اكتمل العمل في كل مكان؟ والثاني يسأل: ما الذي يكسره؟ كل خطأ يُصلَح، أو يُرفض بدليل. وللمهمة الصغيرة مراجع واحد يقوم بالعملين. وفي الوقت نفسه يشغّل مساعد ثالث تطبيقك ببيانات مؤقتة، ويجرّب المثالين.
 5. **رابط التجربة.** تبدأ الصفحة الآن بما تم فعلًا: ماذا ظهر في كل مثال، وكل خطأ وكيف حُلّ، وكل الكود الذي تغيّر، ملفًا بعد ملف، بأسطره القديمة والجديدة من جيت. وفيها لكل دور رابط الصفحة التي تغيّرت، فتحه سند بنفسه، وحساب تجربة، وثلاث خطوات على الأكثر. ثم ينتظر سند: تجرّب، ثم تطلب الإرسال.

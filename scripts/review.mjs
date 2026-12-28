@@ -415,6 +415,7 @@ const READABLE = ': the result says only what the code answers. Tell in words wh
 
 /** The fields of the task, as the page names them in English and in Arabic. */
 const FIELDS = [
+  ['Side', 'الجهة'],
   ['Who', 'من'],
   ['Where', 'أين'],
   ['What they do', 'ماذا يفعل'],
@@ -509,7 +510,8 @@ function lacksOf(text) {
 
 function plan(from, ticket) {
   const text = given(from),
-    old = textOf(planFile) && !readJson(gateFile), // it was kept before there was a gate, so it goes on without one
+    gate = readJson(gateFile),
+    old = textOf(planFile) && !gate, // it was kept before there was a gate, so it goes on without one
     /** The table of a split: each row begins with the number of its part. */
     parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
     faults = [
@@ -519,9 +521,13 @@ function plan(from, ticket) {
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
   if (ticket) keep(given(ticket), ticketFile);
-  if (!old) lib.writeJson(gateFile, { done: false, pictures: path.dirname(path.resolve(from)), parts });
+  // The guard lets no commit through until the developer has answered the first plan. A plan that their answer changed needs no second one.
+  const planned = gate ? gate.planned : Date.now();
+  if (!old) lib.writeJson(gateFile, { done: false, pictures: path.dirname(path.resolve(from)), parts, planned });
   writePage('plan', text, path.dirname(from));
-  say('Kept: ' + planPlaces);
+  say(
+    `Kept: ${planPlaces}${old || gate ? '' : '\nNow give the developer this link, the short version and your questions, and end your turn. No commit passes before they answer'}`,
+  );
 }
 
 /** What the branch changed, from git and in one call: its product files, each with its old and new lines, and those that need only a name. */

@@ -523,6 +523,11 @@ function judgeCommit(rest, odd, at, settings) {
   if (['GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'].some((v) => secrets.isAiName(lib.tryGit(at, ['var', v]))))
     faults.push('git would commit under the name of an AI');
   if (faults.length) deny('This commit is refused: ' + faults.join('; ') + '. Take it out, then commit again.');
+  const { planned, done } = lib.readJson(lib.gateFile(at)) ?? {};
+  if (planned && !done && !hasAnswered(planned))
+    deny(
+      'The developer has not answered the plan yet. Do: end your turn with the link of its page and your questions, and wait for their word.',
+    );
   const config = inAll(secrets.configSecrets);
   if (config.length)
     asks.add('This commit gives a password or key a real value: ' + config.slice(0, 5).join('; ') + '. Say no if it is a real secret.');

@@ -264,6 +264,16 @@ test('an open note goes out only with words the developer typed after it', async
   assert.equal(await kind({ ...typed, type: 'assistant' }), 'deny');
 });
 
+test('no commit before the developer has answered the plan', async () => {
+  const dir = newRepo({ files: { 'a.js': 'x' } }), plan = Date.now() - 60_000, typed = (at, content = 'go') => said(dir, [{ type: 'user', timestamp: new Date(at).toISOString(), origin: { kind: 'human' }, message: { content } }]);
+  write(dir, 'a.js', 'y'); sh(dir, 'add', 'a.js');
+  const task = typed(plan - 1000), is = async (transcript, wanted, why) => { const r = await guard('git commit -m "test: late"', { cwd: dir, transcript }); assert.equal(r.kind, wanted, why); if (wanted === 'deny') assert.match(r.text, /has not answered the plan yet\. Do: end your turn/); }, gate = (it) => lib.writeJson(lib.gateFile(dir), it);
+  await is(task, 'none', 'no plan');
+  gate({ done: false, planned: plan }); await is(task, 'deny', 'only the task was typed'); await is(typed(plan + 1000, '[Request interrupted by user]'), 'deny'); await is(typed(plan + 1000), 'none');
+  gate({ done: true, planned: plan }); await is(task, 'none', 'after the hand-over the push asks');
+  gate({ done: false }); await is(task, 'none', 'a plan of an older version');
+});
+
 test('a commit finds what hides: files added unseen, Windows texts, keys of other makers', async () => {
   const dir = newRepo({ files: { '.gitignore': '.env\n', '.gitattributes': '*.min.js -diff\n' } }), wide = Buffer.from('\uFEFF' + KEY + '\r\n', 'utf16le');
   write(dir, '.env', KEY); write(dir, 'key.js', KEY); write(dir, 'b.js', 'x'); write(dir, 'x.min.js', KEY); fs.writeFileSync(path.join(dir, 'w.txt'), wide);

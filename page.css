@@ -1,57 +1,61 @@
-/* The look of the plan page. scripts/html.mjs puts it into each page. */
+/* The look of the plan page. scripts/html.mjs puts it into each page, and the font from the folder font too. */
+@font-face { font-family: Alexandria; font-weight: 100 900; src: url(data:font/woff2;base64,{font:latin}) }
+@font-face { font-family: Alexandria; font-weight: 100 900; src: url(data:font/woff2;base64,{font:arabic}); unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+200C-200E, U+FB50-FDFF, U+FE70-FEFC }
 :root {
-  color-scheme: light dark;
-  --back: light-dark(#eceff3, #0f1319); --sheet: light-dark(#fff, #171c24); --soft: light-dark(#f5f7f9, #1e242e); --edge: light-dark(#d9dfe6, #2d3642);
-  --text: light-dark(#18212c, #e4e9ef); --dim: light-dark(#5b6876, #97a4b3); --blue: light-dark(#1b57b8, #8db8ff);
-  --red: light-dark(#b1271b, #ff9489); --pink: light-dark(#fdeeec, #351c1b); --green: light-dark(#14713a, #74d998); --mint: light-dark(#e9f6ee, #14291d);
-  --amber: light-dark(#8a5700, #f0bd6a); --sand: light-dark(#fff5e2, #2c2314); --sky: light-dark(#edf3fd, #182540);
+  color-scheme: light dark; --ink: #22104f; --orange: #ffb36b; --teal: #3fdcd0; --pink: #f58bea; --yellow: #ffd86b; --coral: #ff5f7e;
+  --back: light-dark(#fff, #170b33); --text: light-dark(#22104f, #f6f0ff); --dim: light-dark(#5b4a86, #c3b3ea); --line: light-dark(#dcd3f0, #3a2570); --panel: light-dark(#f5f1fd, #22104f);
+  --link: light-dark(#7a23b8, #7deee4); --wrong: light-dark(#c2264a, #ff8fa5); --right: light-dark(#0b7a71, #7deee4); --minus: light-dark(#ffe6eb, #4a1746); --plus: light-dark(#d9f8f5, #14404f);
 }
-* { box-sizing: border-box }
+*, ::before { box-sizing: border-box; min-width: 0 }
 html { background: var(--back); color: var(--text) }
-body { max-width: 62rem; margin: 2.5rem auto; padding: 2.5rem 3rem 3rem; background: var(--sheet); border: 1px solid var(--edge); border-radius: .75rem; font: 17px/1.75 'Segoe UI', 'Noto Sans Arabic', system-ui, sans-serif; overflow-wrap: break-word }
-h1 { margin: 0 0 .5rem; font-size: 1.9rem; line-height: 1.35 } h1 + p { margin: 0; font-weight: 600 }
-h2 { margin: 3rem 0 1rem; padding-bottom: .5rem; border-bottom: 2px solid var(--edge); font-size: 1.35rem } h3 { margin: 1.75rem 0 .75rem; font-size: 1.1rem }
-p { margin: .75rem 0 } .lead { font-size: 1.2rem; line-height: 1.7 } a { color: var(--blue) } hr { border: 0; border-top: 1px dashed var(--edge); margin: .5rem 0 }
-code, pre, b, small[dir] { font-family: 'Cascadia Code', Consolas, monospace } code { direction: ltr; unicode-bidi: isolate; padding: .1em .35em; border-radius: .25rem; background: var(--soft); font-size: .85em }
-pre { padding: 1rem; background: var(--soft); border-radius: .5rem; white-space: pre-wrap } pre, code, small { overflow-wrap: anywhere } small { unicode-bidi: isolate; color: var(--dim) }
+body { max-width: 64rem; margin: 0 auto; padding: 3.5rem 2rem 5rem; font: 400 16px/1.9 Alexandria, 'Segoe UI', Tahoma, sans-serif; overflow-wrap: break-word; overflow-x: clip }
+h1, h2, h3 { font-weight: 800; line-height: 1.4 } h1 { margin: 0 0 1rem; max-width: 22em; font-size: clamp(2rem, 4.6vw, 3.1rem); line-height: 1.3 } h1 + p { margin: 0; font-weight: 600 }
+h2 { margin: 4.5rem 0 1.25rem; font-size: clamp(1.6rem, 3vw, 2.1rem) } h3 { margin: 2rem 0 .75rem; font-size: 1.25rem }
+p { margin: .75rem 0; max-width: 46rem } .lead { font-size: 1.2rem; line-height: 1.95 } a { color: var(--link); text-decoration-thickness: 2px; text-underline-offset: .35em } hr { border: 0; border-top: 2px dashed var(--line); margin: .5rem 0 }
+code, pre, summary > b, small[dir] { font-family: 'Cascadia Code', Consolas, monospace } code { direction: ltr; unicode-bidi: isolate; padding: .1em .4em; background: var(--panel); font-size: .9em }
+pre { padding: 1.25rem; background: var(--panel); white-space: pre-wrap } pre, code, small { overflow-wrap: anywhere } small { unicode-bidi: isolate; color: var(--dim) }
 
-/* Tables. The last two rows of the task are what the person sees before and after: two large fields side by side. */
-table { width: 100%; margin: 1rem 0; border-collapse: collapse; font-size: .95em } th, td { padding: .6rem .9rem; border-bottom: 1px solid var(--edge); text-align: start; vertical-align: top } td:first-child:not(:has(code)) { width: 1%; white-space: nowrap }
+/* The side that changes: the first thing to know, so it stands under the title. */
+.side { display: inline-block; margin-inline-end: .6rem; padding: .35rem 1.2rem; border-radius: 0 0 1rem 0; background: var(--yellow); color: var(--ink); font-weight: 700 } .side.front { background: var(--teal) } .side.back { background: var(--pink) }
+p:has(> .side) { margin: 1.5rem 0 0; color: var(--dim) }
+
+/* Tables. The last two rows of the task are what the person sees before and after: two large pieces that touch. */
+table { width: 100%; margin: 1.5rem 0; border-collapse: collapse } th, td { padding: .85rem .75rem; border-bottom: 2px solid var(--line); text-align: start; vertical-align: top } td:first-child:not(:has(code)) { width: 1%; white-space: nowrap; font-weight: 700 }
 th { color: var(--dim); font-weight: 600; font-size: .9em } td:has(code) { min-width: 11rem }
-table:has(tr.bad) > tbody { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1rem } table:has(tr.bad) tr { grid-column: 1 / -1; display: grid; grid-template-columns: 9rem 1fr }
-table:has(tr.bad) tr:first-child:has(th) { display: none } table:has(tr.bad) td:first-child { width: auto !important; color: var(--dim) }
-table tr:is(.bad, .good) { grid-column: auto !important; display: block !important; margin-top: 1rem; padding: 1rem 1.25rem; border-radius: .5rem }
-tr:is(.bad, .good) td { display: block; padding: 0; border: 0 } tr:is(.bad, .good) td:last-child { font-size: 1.6rem; font-weight: 700; line-height: 1.4 }
-.bad { background: var(--pink) } .good { background: var(--mint) } tr.bad td, .bad > strong, .bad p strong { color: var(--red) !important } tr.good td, .good p strong { color: var(--green) !important }
-p.bad { padding: .75rem 1.25rem; border-radius: .5rem }
+table:has(tr.bad) > tbody { display: grid; grid-template-columns: 1fr 1fr } table:has(tr.bad) tr { grid-column: 1 / -1; display: grid; grid-template-columns: 9rem 1fr; border-bottom: 2px solid var(--line) }
+table:has(tr.bad) td { padding-inline: 0; border: 0 } table:has(tr.bad) tr:first-child:has(th) { display: none } table:has(tr.bad) td:first-child { width: auto !important }
+table tr:is(.bad, .good) { grid-column: auto !important; display: block !important; margin-top: 2rem; padding: 1.5rem 1.75rem 1.75rem; border: 0 !important; color: var(--ink) }
+tr:is(.bad, .good) td { display: block; padding: 0 } tr:is(.bad, .good) td:last-child { margin-top: .35rem; font-size: clamp(1.2rem, 2.2vw, 1.5rem); font-weight: 800; line-height: 1.65 }
+tr.bad { background: var(--orange) } tr.good { background: var(--teal); border-end-end-radius: 1.75rem }
 
-/* The steps of the code, and the files of a change: both are a way, so a line joins them. */
-ol { list-style: none; margin: 1.25rem 0; padding: 0 } ol > li { position: relative; margin: 0; padding: 0 0 1.25rem; padding-inline-start: 3rem }
-ol > li::before { content: counter(list-item); position: absolute; inset-inline-start: 0; top: 0; width: 1.9rem; height: 1.9rem; border-radius: 50%; background: var(--sky); color: var(--blue); font-weight: 700; line-height: 1.9rem; text-align: center }
-ol > li:not(:last-child)::after { content: ''; position: absolute; inset-inline-start: .9rem; top: 2.1rem; bottom: .2rem; border-inline-start: 2px solid var(--edge) }
-ol > li.bad { background: none; color: var(--red); font-weight: 600 } ol > li.bad::before { background: var(--red); color: var(--sheet) } .where { margin: 0; text-align: end; font-weight: 400 } [dir=ltr] .where { text-align: start } .where code { color: var(--dim) }
+/* The steps of the code are a chain, as the name Sanad says: each one is a link, and the wrong one is the broken link. */
+ol { list-style: none; margin: 1.5rem 0; padding: 0 } ol > li { position: relative; margin: 0; padding: .1rem 0 2rem; padding-inline-start: 5rem; font-size: 1.05rem }
+ol > li::before { content: counter(list-item); position: absolute; inset-inline-start: 0; top: 0; width: 3.4rem; height: 2.3rem; border: 5px solid #8f78cf; border-radius: 9rem; font-weight: 800; line-height: calc(2.3rem - 10px); text-align: center }
+ol > li:not(:last-child)::after { content: ''; position: absolute; inset-inline-start: 1.55rem; top: 2.3rem; bottom: 0; border-inline-start: 5px solid #8f78cf } ol > li:last-child { padding-bottom: 0 }
+ol > li.bad { font-weight: 700 } ol > li.bad::before { background: var(--coral); border-color: var(--coral); color: var(--ink); transform: rotate(-9deg) } .where { margin: .1rem 0 0; text-align: end; font-size: .95rem; font-weight: 400 } [dir=ltr] .where { text-align: start } .where code { padding: 0; background: none; color: var(--dim) }
+p.bad { max-width: none; margin-top: 2rem; padding: 1.1rem 1.75rem; background: var(--coral); color: var(--ink); font-size: 1.1rem; font-weight: 600 }
 
 /* Code. A line has its number and its sign in front, so that a copy of it is only code. */
-.code { margin: 1rem 0; padding: .75rem 0; border-radius: .5rem; overflow: hidden } .code > * { margin: 0; padding: .1rem 1.25rem } .code > p { font-size: .9em } .code > p:first-child { font-weight: 700; font-size: 1em }
-.code code { display: block; border-radius: 0; background: none; white-space: pre-wrap; font-size: .85em; line-height: 1.8 } .code mark { background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; border-radius: .2rem }
-.file .code { margin: 0; padding: .5rem 0; border-radius: 0 0 .5rem .5rem; background: var(--soft) } .file .code code { position: relative; padding-left: 5.5rem }
-.file .code .bad { background: var(--pink); color: var(--red) } .file .code .good { background: var(--mint); color: var(--green) }
+.code { margin: 0; padding: 0 0 1.25rem; background: var(--panel); overflow: hidden } .code + .code { border-end-end-radius: 1.75rem } .code > * { margin: 0; padding: .15rem 1.75rem; max-width: none } .code > p { color: var(--dim) }
+.code > p:first-child:has(strong) { margin-bottom: .75rem; padding-block: .5rem; background: var(--orange); color: var(--ink); font-size: 1.1rem } .code.good > p:first-child { background: var(--teal) }
+.code code { display: block; background: none; white-space: pre-wrap; font-size: .95em; line-height: 1.9 } .code mark { background: color-mix(in srgb, var(--yellow) 45%, transparent); color: inherit }
+.file .code { padding: .5rem 0 } .file .code code { position: relative; padding-left: 5.5rem } .file .code .bad { background: var(--minus) } .file .code .good { background: var(--plus) }
 .file code::before { content: attr(data-line); position: absolute; left: 0; width: 3rem; text-align: right; color: var(--dim) } .file code::after { content: attr(data-sign); position: absolute; left: 4rem }
 
 /* What is folded. */
-details { border-bottom: 1px solid var(--edge) } summary { padding: .9rem 0; cursor: pointer } summary :is(h2, h3) { display: inline; margin: 0; padding: 0; border: 0; font-size: 1.1rem } summary::marker { color: var(--dim) }
-.file { margin: 1rem 0; border: 1px solid var(--edge); border-radius: .5rem } .file summary { display: grid; grid-template-columns: auto auto 1fr; gap: .25rem 1rem; align-items: baseline; padding: 1rem 1.25rem }
-.file summary > small:nth-of-type(2) { grid-column: 1 / -1; grid-row: 2; text-align: start; justify-self: start } .file ins, .file del { text-decoration: none } .file ins { color: var(--green) } .file del { color: var(--red) }
-.file summary span { grid-column: 1 / -1 } .file summary span strong { display: inline-block; min-width: 3rem } .was strong { color: var(--red) } .now strong { color: var(--green) }
+details { border-top: 2px solid var(--line) } details:not(.file):last-of-type { border-bottom: 2px solid var(--line) } :not(details) + details { margin-top: 3rem } summary { padding: 1.1rem 0; cursor: pointer } summary::marker { color: var(--pink) } summary :is(h2, h3) { display: inline; margin: 0; font-size: 1.2rem; font-weight: 700 } summary:hover :is(h2, h3) { color: var(--link) }
+.file { margin: 1rem 0 !important; border: 2px solid var(--line) !important } .file summary { display: grid; grid-template-columns: auto auto 1fr; gap: .25rem 1rem; align-items: baseline; padding: 1.1rem 1.5rem } .file summary > b { font-size: 1.1rem }
+.file summary > small:nth-of-type(2) { grid-column: 1 / -1; grid-row: 2; text-align: start; justify-self: start } .file ins, .file del { text-decoration: none } .file ins, .now strong { color: var(--right) } .file del, .was strong { color: var(--wrong) }
+.file summary span { grid-column: 1 / -1 } .file summary span strong { display: inline-block; min-width: 3.5rem }
 
 /* What is closed and what is left, and the decision. */
-ul { padding-inline-start: 1.5rem } li { margin: .35rem 0 } ul:is(.yes, .no) { list-style: none; margin: 1rem 0; padding: 1rem 1.25rem; border-radius: .5rem }
-ul.yes { background: var(--mint) } ul.no { background: var(--sand) } ul.yes > strong { color: var(--green) } ul.no > strong { color: var(--amber) } ul.yes > li::before { content: '✓'; color: var(--green) } ul.no > li::before { content: '○'; color: var(--amber) } ul:is(.yes, .no) > li::before { display: inline-block; width: 1.6rem; font-weight: 700 }
-p:is(.best, .other) strong { display: block; color: var(--dim); font-size: .9em }
-.ask { margin: 0; padding: .1rem 1.75rem; background: var(--sky) } .ask:has(h2) { margin-top: 3rem; padding-top: 1.25rem; border-radius: .75rem .75rem 0 0 } .ask h2 { margin: 0; padding: 0; border: 0; color: var(--blue) } .ask:not(:has(+ .ask)) { padding-bottom: 1.25rem; margin-bottom: 2rem; border-radius: 0 0 .75rem .75rem }
-.ask ul { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; list-style: none; padding: 0 } .ask li { margin: 0; padding: .75rem 1rem; border-radius: .5rem; background: var(--sheet) } .ask li strong { display: block; color: var(--dim); font-size: .85em } .ask li:is(.best, .said) { grid-column: 1 / -1 } .ask li.best strong { color: var(--blue) } .ask li.best { font-weight: 600 }
+ul { padding-inline-start: 1.5rem } li { margin: .35rem 0 } ul:is(.yes, .no) { list-style: none; margin: 1.5rem 0 0; padding: 1.25rem 1.75rem 1.5rem; color: var(--ink) } ul:is(.yes, .no) > strong { font-size: 1.25rem; font-weight: 800 } ul:is(.yes, .no) > li::before { display: inline-block; width: 1.8rem; font-weight: 800 }
+ul.yes { background: var(--teal) } ul.no { background: var(--yellow) } ul.yes + ul.no { margin-top: 0; border-end-end-radius: 1.75rem } ul.yes > li::before { content: '✓' } ul.no > li::before { content: '○' }
+p:is(.best, .other) { margin-top: 1.5rem } p:is(.best, .other) strong { display: block; font-size: 1.1rem; font-weight: 800 }
+.ask { padding: .1rem 2.5rem; background: var(--ink); color: #f6f0ff; --line: #6b4fb0; --panel: #33206b; --dim: #c3b3ea; --link: #7deee4 } .ask:has(h2) { margin-top: 5rem; padding-top: 2.25rem; border-top: 14px solid #4a27ad } .ask h2 { margin: 0; color: var(--yellow) } .ask:not(:has(+ .ask)) { padding-bottom: 2rem; margin-bottom: 4rem; border-end-end-radius: 1.75rem }
+.ask ul { display: grid; grid-template-columns: 1fr 1fr; gap: 0; list-style: none; padding: 0 } .ask li { margin: 0; padding: 1rem 1.5rem 1.25rem; background: var(--panel) } .ask li strong { display: block; font-weight: 800 } .ask li:is(.best, .said) { grid-column: 1 / -1 } .ask li.best { background: var(--yellow); color: var(--ink); font-size: 1.15rem; font-weight: 700 } .ask li.no { box-shadow: inset 2px 0 var(--ink), inset -2px 0 var(--ink) } .ask li.said { padding-inline: 0; background: none; color: var(--dim); font-size: .92rem }
 
-img { max-width: 100%; border: 1px solid var(--edge); border-radius: .5rem; cursor: zoom-in } input { position: absolute; opacity: 0 } :focus-visible, :focus-visible + img { outline: 3px solid var(--blue); outline-offset: 2px }
+img { max-width: 100%; border: 2px solid var(--line); cursor: zoom-in } input { position: absolute; opacity: 0 } :focus-visible, :focus-visible + img { outline: 3px solid var(--coral); outline-offset: 3px }
 label:has(:checked) { position: fixed; inset: 0; z-index: 1; overflow: auto; background: Canvas } :checked + img { max-width: none; cursor: zoom-out }
-@media (max-width: 45rem) { body { margin: 0; padding: 1.25rem; border: 0; border-radius: 0 } .ask ul, table:has(tr.bad) > tbody { display: block } }
-@media print { html, body { background: none; border: 0; margin: 0 } }
+@media (max-width: 45rem) { body { padding: 2rem 1.1rem 3rem } .ask { padding-inline: 1.25rem } .ask ul, table:has(tr.bad) > tbody { display: block } table tr.good { margin-top: 0 } ol > li { padding-inline-start: 4.4rem } }
+@media print { html { background: none } body { padding: 0 } * { print-color-adjust: exact } }

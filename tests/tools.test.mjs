@@ -208,6 +208,7 @@ The reader extends a loan on day 11, and the page lets it through.
 
 | | |
 |---|---|
+| Side | back-end: the rule. The page stays |
 | Who | a reader |
 | Where | the page of loans |
 | What they do | press Extend on day 11 |
@@ -253,6 +254,7 @@ No link: طلب في المحادثة
 
 | | |
 |---|---|
+| الجهة | فرونت اند وباك اند: الصفحة والقاعدة |
 | من | قارئ |
 | أين | صفحة الإعارات |
 | ماذا يفعل | يضغط تمديد يوم 11 |
@@ -317,7 +319,7 @@ A deadline (موعد 5) is **ours**.
   for (const part of ['<h1>Late &#38; &#60;b&#62;</h1>', '(<bdi>موعد 5</bdi>) is <strong>ours</strong>', '<ol start="1"><li>Page</li><li>Service <code>a|&#60;i&#62;</code><ul><li>deeper</li></ul></li></ol>','<td><code>a|b</code></td><td>c | d</td>',
     '<td dir="rtl">', `src="data:image/png;base64,${Buffer.from('picture').toString('base64')}"`, '[bad](javascript:x) 2 * 3!</p>', '# &#60;script&#62;', 'light dark',
     '<td><code>Page.tsx:7</code><br><small>src/pages/loans/late/</small></td><td><code>src/a.ts</code></td>', '<a href="https://example.com/TICKET-7">TICKET-7</a> <code>src/pages/loans/late/Page.tsx</code>', '<label><input type="checkbox"><img ']) assert.ok(html.includes(part), part + '\n' + html);
-  assert.doesNotMatch(html, /<script|src="(?!data:)|href="(?!https:)|url\(/);
+  assert.doesNotMatch(html, /<script|src="(?!data:)|href="(?!https:)|url\((?!data:)|{font:/);
   assert.match(html, /body \{[^}]*overflow-wrap: break-word/, 'a word breaks only when it fits on no line');
   assert.match(r.out, /not in the page: https:\/\/example\.com\/x\.png/);
   assert.ok((await reviewed(dir, /plan of this branch: \S+plan\.md/, 'show')).includes(link));
@@ -337,14 +339,14 @@ test('an Arabic page goes from right to left, and its code, JSON and numbers sta
 { "names": ["علي", "سعد"] }
 \`\`\``, PLAN_AR));
   const html = fs.readFileSync(new URL(/file:\S+/.exec(out)[0]), 'utf8');
-  for (const part of ['<html dir="rtl">', '<li dir="rtl"><bdi>نقطة الاتصال</bdi> (endpoint): <code>POST /api/loans</code><ul>', '<li><code>Page.tsx</code></li>', '<td>14</td>',
+  for (const part of ['<html dir="rtl">', '<li dir="rtl">نقطة الاتصال (<bdi dir="ltr">endpoint</bdi>): <code>POST /api/loans</code><ul>', '<li><code>Page.tsx</code></li>', '<td>14</td>',
     '<pre dir="ltr">// <bdi>الطلب كما يصل</bdi>\n{ &#34;names&#34;: [&#34;<bdi>علي</bdi>&#34;, &#34;<bdi>سعد</bdi>&#34;] }</pre>']) assert.ok(html.includes(part), part + '\n' + html);
 });
 test('review plan names at once all that the form lacks: a field, the place of a step, the marked step, the cause, an explanation, why this one, and yes and no', async () => {
-  const less = [['| Where | the page of loans |\n', ''], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['2. ✘ The', '2. The'], ['day 11.\n' + PLACE, 'day 11.\n'], ['✘ The server compares with', 'The server compares with'], [' // day 11 is after 10, so it is late', ' // late'],
+  const less = [['| Side | back-end: the rule. The page stays |\n| Who | a reader |\n| Where | the page of loans |\n', '| Who | a reader |\n'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['2. ✘ The', '2. The'], ['day 11.\n' + PLACE, 'day 11.\n'], ['✘ The server compares with', 'The server compares with'], [' // day 11 is after 10, so it is late', ' // late'],
     ['★ The rule', 'The rule'], ['☆ A check', 'A check'], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- ✘ The reader sees a refusal on day 10.\n', ''], ['- § nothing says it\n', '- § \n']];
   const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN), dir = newRepo(), out = await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2);
-  for (const part of ['has no link to the ticket', 'the table of part 1 lacks: Where.', 'step 1 of part 2 has no place', 'It marks 0', 'part 2 has no cause', 'a comment in the language of the page: if (day > 10) { // late', 'does not say why this one', 'does not say what else was possible',
+  for (const part of ['has no link to the ticket', 'the table of part 1 lacks: Side, Where.', 'step 1 of part 2 has no place', 'It marks 0', 'part 2 has no cause', 'a comment in the language of the page: if (day > 10) { // late', 'does not say why this one', 'does not say what else was possible',
     'Q1 Is day 10 still allowed?: it lacks ✔ what the user sees if yes, ✘ what the user sees if no, § where it is said']) assert.ok(out.includes(part), part + '\n' + out);
   assert.equal(out.trim().split('\n').length, 10, out); assert.ok(!fs.existsSync(gateFile(dir)));
   await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /its parts are headings with a number[^\n]*Missing: 1, 2, 3, 5, 6\n$/, 2);
@@ -355,9 +357,14 @@ test('a result that only a programmer reads is sent back, and the words of the f
   await says(review(dir, 'plan', file('# التأخر\n' + rows('200 وnull', '`200` and `null`', 'None', '[]', 'النموذج فارغ (200، null)', '115.00', '0', 'OK'))), /not kept:\n- E1, E2, E3, E4: the result says only what the code answers\.[^\n]*\n$/, 2);
   const split = '\nيصل مع Part 2، والملف `Part 2.md`.\n\n| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n\n```json\n{ "a": "Part 3" }\n```\n\n## 5. الملفات';
   const page = async (plan) => fs.readFileSync(new URL(/file:\S+/.exec(await reviewed(dir, /Kept: /, 'plan', file(plan)))[0]), 'utf8'), ar = await page('# التأخر\n' + rows('النموذج فارغ').replace('\n## 5. الملفات', split));
-  for (const part of ['<p dir="rtl"><bdi>بلا رابط: طلب في المحادثة</bdi></p>', '<bdi>يصل مع الجزء 2، والملف</bdi> <code>Part 2.md</code>', '<td dir="rtl"><bdi>الجزء</bdi> 1</td>', 'Part 3']) assert.ok(ar.includes(part), part + '\n' + ar);
+  for (const part of ['<p dir="rtl">بلا رابط: طلب في المحادثة</p>', 'يصل مع الجزء 2، والملف <code>Part 2.md</code>', '<td dir="rtl">الجزء 1</td>', 'Part 3']) assert.ok(ar.includes(part), part + '\n' + ar);
   assert.doesNotMatch(ar, /No link/); assert.equal(readJson(gateFile(dir)).parts, 1, 'the plan itself keeps the words of the form');
-  assert.match(await page('# Late\n' + PLAN.replace('[TICKET-7](https://example.com/TICKET-7)', 'No link: a chat about Part 1')), /No link: a chat about Part 1/);
+  assert.match(await page('# Late\n' + PLAN.replace(/\[TICKET-7.*/, 'No link: a chat on Part 1')), /No link: a chat on Part 1/);
+});
+test('a Latin word, a date or a sign turns nothing around it in an Arabic line', async () => {
+  const lines = ['يرى {QA-02} مرتين: آخر الصفحة 1 وأول 2.', 'لغة {C#} مع {.NET 8}، و({30s}) هنا', 'في {2026-12-27} صار {90%} والفرق {-5} من 8.5', 'نسخة {API (v2)} من **{Release 5}** في [{A B}](https://x.com) الآن فقط']; // { } is what stands alone
+  const text = [...lines, '| أ | ب |\n|---|---|\n| x | QA-02 في 2 |', '## 5. الملفات'].join('\n\n').replace(/[{}]/g, ''), out = await reviewed(newRepo(), /Kept: /, 'plan', file('# التأخر\n' + PLAN_AR.replace('## 5. الملفات', text))), page = fs.readFileSync(new URL(/file:\S+/.exec(out)[0]), 'utf8').replace(/<bdi dir="ltr">(.*?)<\/bdi>/g, '{$1}');
+  for (const part of [...lines.slice(0, 3), 'من <strong>{Release 5}</strong> في <a href="https://x.com">{A B}</a>', '{API (v2)}', '<td>{QA-02} في 2</td>']) assert.ok(page.includes(part), part + '\n' + page);
 });
 test('the page shows the first four parts and folds the others, with its colors, and each explanation stands below its line of code, in the direction of the page', async () => {
   const pageOf = async (plan) => fs.readFileSync(new URL(/file:\S+/.exec(await says(review(newRepo(), 'plan', file(plan)), /Kept: /, 0))[0]), 'utf8'),
@@ -370,10 +377,12 @@ test('the page shows the first four parts and folds the others, with its colors,
   assert.doesNotMatch(open, /[★☆✔§]/); assert.equal(open.split('✘').length, 2, 'only the marked step keeps its sign');
   // The same signs in Arabic, and in a language that the page has no words for. A line that is only a link has no direction of its own.
   const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** هذا قول المهمة.\n- ✔ موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. الملفات', asked = await pageOf('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('\n## 5. الملفات', q));
-  for (const part of ['<strong>السبب:</strong>', '<strong>لماذا هذا الحل:</strong>', '<strong>ما البديل:</strong>', '<div class="code good"><p dir="rtl"><strong>بعد</strong></p>', '<strong>رأيي:</strong> <bdi>نعم هذا قول المهمة</bdi>', '<strong>إذا نعم:</strong>', '<strong>إذا لا:</strong>', '<strong>أين ذُكر:</strong> <code>docs/rules.md:4</code>', '<html dir="rtl">', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>']) assert.ok(asked.includes(part), part + '\n' + asked);
-  const other = await pageOf('# Zu spät\n' + ['Who', 'Where', 'What they do', 'What they see before', 'What they see after'].reduce((plan, name, i) => plan.replace(`| ${name} |`, `| Feld ${i} |`), PLAN)); for (const sign of ['✘ The server compares with', '★ The rule', '☆ A check', '★ Yes', '✔ The', '§ nothing']) assert.ok(other.includes(sign), sign);
-  assert.ok(ar.includes('<code dir="ltr">if (day &#62; 10) {</code><p dir="rtl"><bdi>يوم 11 بعد يوم 10، فهو متأخر</bdi></p>'), ar);
-  for (const page of [en, ar]) { assert.doesNotMatch(page, /<script|onclick/); assert.match(page, /--red: light-dark\(#\w+, #\w+\)[^]*\.bad \{[^]*\.good \{[^]*\.ask \{/); }
+  for (const part of ['<strong>السبب:</strong>', '<strong>لماذا هذا الحل:</strong>', '<strong>ما البديل:</strong>', '<div class="code good"><p dir="rtl"><strong>بعد</strong></p>', '<strong>رأيي:</strong> نعم هذا قول المهمة', '<strong>إذا نعم:</strong>', '<strong>إذا لا:</strong>', '<strong>أين ذُكر:</strong> <code>docs/rules.md:4</code>', '<html dir="rtl">', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>']) assert.ok(asked.includes(part), part + '\n' + asked);
+  const other = await pageOf('# Zu spät\n' + ['Side', 'Who', 'Where', 'What they do', 'What they see before', 'What they see after'].reduce((plan, name, i) => plan.replace(`| ${name} |`, `| Feld ${i} |`), PLAN)); for (const sign of ['✘ The server compares with', '★ The rule', '☆ A check', '★ Yes', '✔ The', '§ nothing']) assert.ok(other.includes(sign), sign);
+  assert.ok(ar.includes('<code dir="ltr">if (day &#62; 10) {</code><p dir="rtl">يوم 11 بعد يوم 10، فهو متأخر</p>'), ar);
+  assert.match(en, /<\/h1><p>.*TICKET-7<\/a><\/bdi><\/p><p dir="ltr"><b class="side back">Back-end<\/b> the rule\. The page stays<\/p><h2 dir="ltr">1\./); assert.match(ar, /<\/h1><p dir="rtl"><b class="side front"><bdi>فرونت اند<\/bdi><\/b><b class="side back"><bdi>باك اند<\/bdi><\/b> الصفحة والقاعدة<\/p><h2/); assert.doesNotMatch(en + ar, /<td[^>]*>(?:Side|الجهة)/);
+  assert.match(await pageOf('# Late\n' + PLAN.replace('back-end: the rule. The page stays', 'mobile app')), /<b class="side ">mobile app<\/b>/);
+  for (const page of [en, ar]) { assert.doesNotMatch(page, /<script|onclick/); assert.match(page, /--back: light-dark\(#\w+, #\w+\)[^]*\.bad \{[^]*\.good \{[^]*\.ask \{/); }
 });
 test('review: two readers, every note answered, and the second read closes them', async () => {
   const dir = newRepo({ files: NODE });
