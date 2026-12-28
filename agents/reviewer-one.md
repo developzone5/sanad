@@ -43,11 +43,11 @@ Look at the two together, not only at the change. What does the newer code use t
 ## Your report
 
 You hand it in yourself, as the brief says. Its first line names the files you opened for the comparison: `Read | <file>, <file>`, or `Read | none` when the brief names none.
-Then faults only, no praise, no summary. One line each, most serious first:
+Then faults only, no praise, no summary. One line each, worst first:
 
 `<grade> | <file>:<line> | <the exact input> | <the wrong result>`
 
-- `Blocker`: wrong or lost data, open access, or the ticket is not done. `Bug`: a real user meets it. `Small`: worth fixing, harms nobody.
+- `Blocker`: wrong or lost data, open access, or the ticket not done. `Bug`: in normal use it misleads or stops a user. `Small`: rare, or harmless.
 - `Outside`: a real fault that is older than this change, or that the ticket does not ask about. Use this grade however serious it is. A place the ticket's rule needs and the change missed is not `Outside`.
 - What only another project, a server or a person can answer is a question, not a fault: `Ask | <file>:<line> | <the question> | <what goes wrong if the answer is bad>`.
 - What can go needs no input. It is `Small`: `Small | <file>:<first line>-<last line> | can go: <what it is> | <what stays without it>`.

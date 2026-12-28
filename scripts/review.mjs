@@ -429,7 +429,7 @@ const codeIn = (lines) =>
       code: code.split('\n').filter((line) => /[\p{L}\p{N}]/u.test(line)),
     }),
   );
-/** What the page shows as code of this project, and the shared branch does not have at that place. */
+/** What the page shows as code, and the shared branch does not have there. */
 function invented({ name, from, away, code }, arabic) {
   if (!name || away) return []; // another project
   const { sha } = lib.baseOf(top),
@@ -528,7 +528,7 @@ function plan(from, ticket) {
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
   if (ticket) keep(given(ticket), ticketFile);
-  // One reader reads it, once. Then the guard lets no commit through until the developer has answered. A plan that their answer changed needs neither again.
+  // One reader reads it once. Then the guard waits for the developer. A plan they changed needs neither.
   lib.writeJson(gateFile, {
     done: false,
     pictures: path.dirname(path.resolve(from)),
@@ -678,10 +678,11 @@ ${tries.join('\n') || '- no link, and why'}
   );
 }
 
-/** The page of a pull request: all that was found, so what the short answer leaves out does not disappear. */
+/** Of a pull request: page and verdict. */
 function answerPage(from) {
   if (review?.waiting.length !== 0) fail('both reports come first');
-  const small = review.notes.filter((n) => lib.isSmall(n) && !n.answer).length,
+  const stands = review.notes.filter((n) => !n.answer),
+    large = stands.filter((n) => !lib.isSmall(n)).map((n) => n.id),
     table = (name, head, lines) =>
       `## ${name}\n\n${lines.length ? [head, head.replace(/[^|]+/g, '---'), ...lines].map((line) => `| ${line} |`).join('\n') : 'None.'}`;
   const text = [
@@ -695,7 +696,8 @@ function answerPage(from) {
     '## Comments of colleagues\n\n' + given(from),
     table('What decides', 'Kind | What | Where | Who still gets past it', checksOf()),
   ];
-  say(`${small} small note(s) stand. All is on the page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
+  say(large.length ? 'Do not merge yet: note ' + large.join(', ') : 'Merge');
+  say(`${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
 }
 
 if (!pr && process.env.SANAD_THERE === undefined)

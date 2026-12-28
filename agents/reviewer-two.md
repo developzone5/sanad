@@ -57,12 +57,12 @@ You hand it in yourself, as the brief says. It begins with the list, one line ea
 
 `Check | <what is decided> | <file>:<line>, or missing | <who or what can still get past it, or nobody>`
 
-When somebody can get past, there is also a fault line or an `Ask` line. Then the faults, no praise, no summary. One line each, most serious first:
+When somebody can get past, there is also a fault line or an `Ask` line. Then the faults, no praise, no summary. One line each, worst first:
 
 `<grade> | <file>:<line> | <the exact input> | <the wrong result>`
 
 - A check that nobody wrote: the line where it belongs, the input that it would stop, and `missing: <the check>, asked for by <standard or guide>`.
-- `Blocker`: wrong or lost data, open access, or the ticket is not done. `Bug`: a real user meets it. `Small`: worth fixing, harms nobody.
+- `Blocker`: wrong or lost data, open access, or the ticket not done. `Bug`: in normal use it misleads or stops a user. `Small`: rare, or harmless.
 - `Outside`: a real fault that is older than this change, or that the ticket does not ask about. Use this grade however serious it is. A fault that this change causes or makes worse is not `Outside`.
 - What only another project, a server or a person can answer is a question, not a fault: `Ask | <file>:<line> | <the question> | <what goes wrong if the answer is bad>`.
 - Open the code before you write the line. An input you cannot name is no fault.

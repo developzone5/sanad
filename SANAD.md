@@ -123,7 +123,7 @@ Read the ticket that it names in its title, branch or text (`gh pr view <number>
 - A note that is not real is refused with its proof, as in step 5: `review answer <n> refused "<file>:<line> <why>" --pr <number>`. Nobody reads a refusal again, so be sure.
 - `review done --pr <number> <file>` makes the page with everything: all notes, the refused ones with their proof, all questions, the `Check` lines, and from the file the comments of colleagues with your verdict. So nothing disappears.
 - The answer is short. No plan, no build, no tests. It is in the language of the one who asked; in a terminal it is English, as rule 8 says:
-  - the first line: **Merge** or **Do not merge yet**, and why, in one sentence;
+  - the first line: the verdict that `review done` printed, **Merge** or **Do not merge yet**, and why, in one sentence. It is never your own guess: only a Blocker or a Bug that stands stops the merge, never a `Small` or an `Outside` one. A fault that a colleague named, that is still open and is no small one, stops it too;
   - at most five faults, the worst first, one line each: what goes wrong, in simple words, with file and line;
   - at most three questions;
   - the last line: how many small notes there are, and where the rest stands, the link of the page.
