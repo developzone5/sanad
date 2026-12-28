@@ -2,7 +2,7 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "sanad",
   "displayName": "Sanad",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "Sanad takes a ticket to a reviewed pull request in Claude Code: a plan you approve, independent reviewers, a link to try the app, and no push without your yes.",
   "author": { "name": "developzone5" },
   "repository": "https://github.com/developzone5/sanad",

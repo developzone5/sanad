@@ -28,12 +28,12 @@ An invented example, from a library:
 
 > LIB-42: A reader may extend a loan once, by 7 days. Not when the book is already late.
 
-1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page. One real example goes through it: the problem in plain words, how the code works before the change and where it goes wrong, the code before and after with a sentence for each line, and what you must decide, with what happens if you say yes or no. The rest is folded away: the files, all examples, the time.
+1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page to learn the task from: the problem with a small example, the way of the request through the code with its real lines explained, the solution and why it is this one, what you must decide, how to make the change by hand, and three rules to remember. What Sanad checks is folded away: the examples, the files, small decisions. A helper that does not know the code reads the page before you, and what it cannot answer goes into the page.
    - E1: the book is due on the 10th, extended on the 10th. New date: the 17th.
    - E2: the same book, extended on the 11th. Refused, because it is late.
 2. **Your go.** You read, ask, and correct. Sanad waits, in a small task too, and no commit passes before your answer. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
 3. **The build.** Sanad writes the code and the tests, the way your project does it.
-4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile a third helper starts your app with throwaway data and tries E1 and E2.
+4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile another helper starts your app with throwaway data and tries E1 and E2.
 5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it, and write `push`.
 6. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
 
@@ -73,7 +73,7 @@ See that it works:
 claude plugin details sanad
 ```
 
-It shows `Sanad (sanad)` with its version, and three helpers: `reviewer-one`, `reviewer-two` and `runner`. Every new session of Claude Code now uses Sanad. Nothing is added to your projects.
+It shows `Sanad (sanad)` with its version, and four helpers: `reader`, `reviewer-one`, `reviewer-two` and `runner`. Every new session of Claude Code now uses Sanad. Nothing is added to your projects.
 
 ## Your first task
 
@@ -403,7 +403,7 @@ Only the owner raises a size limit in `tests/limits.test.mjs`.
 
 > المهمة 42: يستطيع القارئ أن يمدّد الإعارة مرة واحدة، 7 أيام. ولا يستطيع إذا تأخر الكتاب.
 
-1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة يمر فيها مثال حقيقي واحد: المشكلة بكلمات بسيطة، وكيف يعمل الكود قبل التعديل وأين الخطأ، والكود قبل وبعد مع شرح لكل سطر، وما تقرره أنت، وماذا يحدث إذا قلت نعم أو لا. والباقي مطوي: الملفات وكل الأمثلة والوقت.
+1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة تتعلم منها المهمة: المشكلة مع مثال صغير، ورحلة الطلب في الكود بأسطره الحقيقية مع شرحها، والحل وسبب اختياره، وما تقرره أنت، وكيف تطبق التعديل بنفسك، وثلاث قواعد للخلاصة. وفحص سند مطوي في الآخر: التجارب والملفات والقرارات الصغيرة. ويقرأ الصفحة قبلك مساعد لا يعرف الكود، وما لا يجد جوابه فيها يُضاف إليها.
    - المثال الأول: موعد الكتاب يوم 10، والتمديد يوم 10. الموعد الجديد يوم 17.
    - المثال الثاني: الكتاب نفسه، والتمديد يوم 11. يُرفض، لأنه متأخر.
 2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر، حتى في المهمة الصغيرة، ولا يحفظ أي تعديل في Git قبل ردك. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
@@ -464,12 +464,12 @@ claude plugin details sanad
 
 </div>
 
-يظهر اسم سند وإصداره وثلاثة مساعدين:
+يظهر اسم سند وإصداره وأربعة مساعدين:
 
 <div dir="ltr" markdown="1">
 
 ```text
-reviewer-one, reviewer-two, runner
+reader, reviewer-one, reviewer-two, runner
 ```
 
 </div>

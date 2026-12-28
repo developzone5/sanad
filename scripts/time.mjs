@@ -104,7 +104,7 @@ export function timePart(cwd, isArabic) {
     of = (test) => all.filter(test),
     sum = (some) => some.reduce((ms, { from, to }) => ms + to - from, 0),
     review = (command) => of((s) => s.tool === 'review' && s.what === command && !s.code), // what it refused did not count
-    planned = review('plan')[0]?.to,
+    planned = (review('read')[0] ?? review('plan')[0])?.to, // the reader comes before the developer
     briefs = review('brief'),
     begins = attempt(() => linesOf(cwd, ['log', '-g', '--date=unix', '--format=%gd', 'refs/heads/' + branchOf(cwd)]).at(-1), '') ?? '',
     began = Math.min(Number(/\{(\d+)\}/.exec(begins)?.[1] ?? Infinity) * 1000, all[0].from),

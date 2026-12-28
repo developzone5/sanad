@@ -19,25 +19,31 @@ pre { padding: 1.25rem; background: var(--panel); white-space: pre-wrap } pre, c
 .side { display: inline-block; margin-inline-end: .6rem; padding: .35rem 1.2rem; border-radius: 0 0 1rem 0; background: var(--yellow); color: var(--ink); font-weight: 700 } .side.front { background: var(--teal) } .side.back { background: var(--pink) }
 p:has(> .side) { margin: 1.5rem 0 0; color: var(--dim) }
 
-/* Tables. The last two rows of the task are what the person sees before and after: two large pieces that touch. */
 table { width: 100%; margin: 1.5rem 0; border-collapse: collapse } th, td { padding: .85rem .75rem; border-bottom: 2px solid var(--line); text-align: start; vertical-align: top } td:first-child:not(:has(code)) { width: 1%; white-space: nowrap; font-weight: 700 }
 th { color: var(--dim); font-weight: 600; font-size: .9em } td:has(code) { min-width: 11rem }
-table:has(tr.bad) > tbody { display: grid; grid-template-columns: 1fr 1fr } table:has(tr.bad) tr { grid-column: 1 / -1; display: grid; grid-template-columns: 9rem 1fr; border-bottom: 2px solid var(--line) }
-table:has(tr.bad) td { padding-inline: 0; border: 0 } table:has(tr.bad) tr:first-child:has(th) { display: none } table:has(tr.bad) td:first-child { width: auto !important }
-table tr:is(.bad, .good) { grid-column: auto !important; display: block !important; margin-top: 2rem; padding: 1.5rem 1.75rem 1.75rem; border: 0 !important; color: var(--ink) }
-tr:is(.bad, .good) td { display: block; padding: 0 } tr:is(.bad, .good) td:last-child { margin-top: .35rem; font-size: clamp(1.2rem, 2.2vw, 1.5rem); font-weight: 800; line-height: 1.65 }
-tr.bad { background: var(--orange) } tr.good { background: var(--teal); border-end-end-radius: 1.75rem }
+
+/* The small example: what stands at each place, moment by moment. */
+.p1 table { margin: 2rem 0 } .p1 td { padding: 1rem .75rem 1rem 0; vertical-align: middle } .p1 td:first-child { width: 17rem !important; white-space: normal !important; font-weight: 600; line-height: 1.6 } .p1 [dir=rtl] td, .p1 td[dir=rtl] { padding: 1rem 0 1rem .75rem }
+.p1 td b, .p1 td i { display: inline-block; vertical-align: middle; margin: .15rem 0; margin-inline-end: .5rem } .p1 td b { min-width: 3.6rem; padding: .45rem .8rem; background: var(--panel); text-align: center; font-size: 1.1rem; font-weight: 800; line-height: 1.8 } .p1 td i { font-style: normal; font-size: .85rem; color: var(--dim) }
+.p1 b.bad { background: var(--coral); color: var(--ink) } .p1 b.good { background: var(--teal); color: var(--ink) } p.no { max-width: none; margin-top: 2rem; padding: 1.1rem 1.75rem; background: var(--coral); color: var(--ink); font-size: 1.1rem; font-weight: 600 }
 
 /* The steps of the code are a chain, as the name Sanad says: each one is a link, and the wrong one is the broken link. */
 ol { list-style: none; margin: 1.5rem 0; padding: 0 } ol > li { position: relative; margin: 0; padding: .1rem 0 2rem; padding-inline-start: 5rem; font-size: 1.05rem }
 ol > li::before { content: counter(list-item); position: absolute; inset-inline-start: 0; top: 0; width: 3.4rem; height: 2.3rem; border: 5px solid #8f78cf; border-radius: 9rem; font-weight: 800; line-height: calc(2.3rem - 10px); text-align: center }
 ol > li:not(:last-child)::after { content: ''; position: absolute; inset-inline-start: 1.55rem; top: 2.3rem; bottom: 0; border-inline-start: 5px solid #8f78cf } ol > li:last-child { padding-bottom: 0 }
-ol > li.bad { font-weight: 700 } ol > li.bad::before { background: var(--coral); border-color: var(--coral); color: var(--ink); transform: rotate(-9deg) } .where { margin: .1rem 0 0; text-align: end; font-size: .95rem; font-weight: 400 } [dir=ltr] .where { text-align: start } .where code { padding: 0; background: none; color: var(--dim) }
-p.bad { max-width: none; margin-top: 2rem; padding: 1.1rem 1.75rem; background: var(--coral); color: var(--ink); font-size: 1.1rem; font-weight: 600 }
+ol > li.bad::before { background: var(--coral); border-color: var(--coral); color: var(--ink); transform: rotate(-9deg) }
+.p2 h3 { margin: 0 0 .1rem; font-size: 1.2rem; line-height: 1.7 } .p2 li > p { margin: 0 0 .7rem } .p2 li.bad .lines { box-shadow: inset 0 0 0 3px var(--coral) }
+.lines { margin: 1rem 0; padding: .35rem 0 .7rem; background: var(--panel) } .lines > header { display: flex; gap: .75rem; align-items: baseline; flex-wrap: wrap; padding: .4rem 1.25rem .5rem; font-size: .85rem } .lines > header br { display: none } .lines code { padding: 0; background: none; line-height: 1.7 } .lines > header :is(code, small) { color: var(--dim); font-size: inherit }
+.lines > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1.25rem; align-items: baseline; padding: .3rem 1.25rem } .lines > div > span { font-size: .95rem; line-height: 1.7 } .lines > div > code { display: block; font-size: .92rem; white-space: pre-wrap }
+.lines .good { background: var(--teal); color: var(--ink) } .lines .good code { font-weight: 700 } .lines .bad { background: var(--coral); color: var(--ink) } .lines .bad code { text-decoration: line-through }
+
+/* The solution: each question with its answer. Then the piece to do by hand, and what holds in every project. */
+.p3 > p { font-size: 1.2rem; line-height: 1.95 } .p3 td { padding: 1rem 0 } .p3 td:first-child:not(:has(code)) { width: 14rem; padding-inline-end: 1.25rem; white-space: normal; font-weight: 800 }
+.p5 { margin: 4.5rem 0 0; padding: 2.25rem 2.5rem 2rem; background: var(--orange); color: var(--ink); border-end-end-radius: 1.75rem; --line: #22104f33; --panel: #fff6; --dim: #22104f } .p5 h2 { margin: 0 0 .75rem } .p5 table { margin: 0 } .p5 td { border: 0; border-top: 2px solid var(--line) } .p5 td:first-child { width: 9rem !important }
+.p6 li { padding: .3rem 0 !important; padding-inline-start: 2.2rem !important; font-size: 1.1rem; font-weight: 600 } .p6 li::before { width: auto; height: auto; border: 0; color: var(--link); line-height: inherit } .p6 li::after { display: none }
 
 /* Code. A line has its number and its sign in front, so that a copy of it is only code. */
-.code { margin: 0; padding: 0 0 1.25rem; background: var(--panel); overflow: hidden } .code + .code { border-end-end-radius: 1.75rem } .code > * { margin: 0; padding: .15rem 1.75rem; max-width: none } .code > p { color: var(--dim) }
-.code > p:first-child:has(strong) { margin-bottom: .75rem; padding-block: .5rem; background: var(--orange); color: var(--ink); font-size: 1.1rem } .code.good > p:first-child { background: var(--teal) }
+.code { margin: 0; padding: 0 0 1.25rem; background: var(--panel); overflow: hidden } .code > * { margin: 0; padding: .15rem 1.75rem; max-width: none }
 .code code { display: block; background: none; white-space: pre-wrap; font-size: .95em; line-height: 1.9 } .code mark { background: color-mix(in srgb, var(--yellow) 45%, transparent); color: inherit }
 .file .code { padding: .5rem 0 } .file .code code { position: relative; padding-left: 5.5rem } .file .code .bad { background: var(--minus) } .file .code .good { background: var(--plus) }
 .file code::before { content: attr(data-line); position: absolute; left: 0; width: 3rem; text-align: right; color: var(--dim) } .file code::after { content: attr(data-sign); position: absolute; left: 4rem }
@@ -48,14 +54,20 @@ details { border-top: 2px solid var(--line) } details:not(.file):last-of-type { 
 .file summary > small:nth-of-type(2) { grid-column: 1 / -1; grid-row: 2; text-align: start; justify-self: start } .file ins, .file del { text-decoration: none } .file ins, .now strong { color: var(--right) } .file del, .was strong { color: var(--wrong) }
 .file summary span { grid-column: 1 / -1 } .file summary span strong { display: inline-block; min-width: 3.5rem }
 
+/* What Sanad checks, for who wants to look: a ring for each example, filled when it passed. */
+.check { margin-top: 4.5rem !important; border: 0 !important; background: var(--panel); border-end-end-radius: 1.75rem } .check > :not(summary) { margin-inline: 1.75rem } .check > table { width: calc(100% - 3.5rem) } .check[open] { padding-bottom: 1.5rem }
+.check > summary { list-style: none; display: flex; align-items: center; gap: .25rem 1rem; padding: 1.25rem 1.75rem } .check > summary::-webkit-details-marker { display: none } .check > summary h2 { font-size: 1.35rem; font-weight: 800; white-space: nowrap } .check > summary span { color: var(--dim) } .check > summary::after { content: '+'; margin-inline-start: auto; font-size: 1.6rem; font-weight: 800; line-height: 1; color: var(--right) } .check[open] > summary::after { content: '−' }
+.check h3 { font-size: 1.1rem } .check > table { margin-block: .5rem 1.5rem } .check code { padding: 0; background: none } .check td:first-child:not(:has(code)) { width: 45%; white-space: normal; font-weight: 600 }
+.try td { vertical-align: middle } .try td:nth-child(2) { font-weight: 600 } .try td:first-child { width: 4.4rem !important; font-size: 0 } .try td:first-child::before { content: ''; display: block; width: 2.6rem; height: 1.7rem; border: 4px solid #8f78cf; border-radius: 9rem; font: 800 .95rem/calc(1.7rem - 8px) Alexandria; text-align: center }
+.try.good td:first-child::before { content: '✓'; background: var(--teal); border-color: var(--teal); color: var(--ink) } .try.bad td:first-child::before { content: '✕'; background: var(--coral); border-color: var(--coral); color: var(--ink) } .try small { display: block; margin-top: .2rem; font: inherit; font-size: .92rem }
+
 /* What is closed and what is left, and the decision. */
 ul { padding-inline-start: 1.5rem } li { margin: .35rem 0 } ul:is(.yes, .no) { list-style: none; margin: 1.5rem 0 0; padding: 1.25rem 1.75rem 1.5rem; color: var(--ink) } ul:is(.yes, .no) > strong { font-size: 1.25rem; font-weight: 800 } ul:is(.yes, .no) > li::before { display: inline-block; width: 1.8rem; font-weight: 800 }
 ul.yes { background: var(--teal) } ul.no { background: var(--yellow) } ul.yes + ul.no { margin-top: 0; border-end-end-radius: 1.75rem } ul.yes > li::before { content: '✓' } ul.no > li::before { content: '○' }
-p:is(.best, .other) { margin-top: 1.5rem } p:is(.best, .other) strong { display: block; font-size: 1.1rem; font-weight: 800 }
 .ask { padding: .1rem 2.5rem; background: var(--ink); color: #f6f0ff; --line: #6b4fb0; --panel: #33206b; --dim: #c3b3ea; --link: #7deee4 } .ask:has(h2) { margin-top: 5rem; padding-top: 2.25rem; border-top: 14px solid #4a27ad } .ask h2 { margin: 0; color: var(--yellow) } .ask:not(:has(+ .ask)) { padding-bottom: 2rem; margin-bottom: 4rem; border-end-end-radius: 1.75rem }
 .ask ul { display: grid; grid-template-columns: 1fr 1fr; gap: 0; list-style: none; padding: 0 } .ask li { margin: 0; padding: 1rem 1.5rem 1.25rem; background: var(--panel) } .ask li strong { display: block; font-weight: 800 } .ask li:is(.best, .said) { grid-column: 1 / -1 } .ask li.best { background: var(--yellow); color: var(--ink); font-size: 1.15rem; font-weight: 700 } .ask li.no { box-shadow: inset 2px 0 var(--ink), inset -2px 0 var(--ink) } .ask li.said { padding-inline: 0; background: none; color: var(--dim); font-size: .92rem }
 
 img { max-width: 100%; border: 2px solid var(--line); cursor: zoom-in } input { position: absolute; opacity: 0 } :focus-visible, :focus-visible + img { outline: 3px solid var(--coral); outline-offset: 3px }
 label:has(:checked) { position: fixed; inset: 0; z-index: 1; overflow: auto; background: Canvas } :checked + img { max-width: none; cursor: zoom-out }
-@media (max-width: 45rem) { body { padding: 2rem 1.1rem 3rem } .ask { padding-inline: 1.25rem } .ask ul, table:has(tr.bad) > tbody { display: block } table tr.good { margin-top: 0 } ol > li { padding-inline-start: 4.4rem } }
+@media (max-width: 45rem) { body { padding: 2rem 1.1rem 3rem } .ask { padding-inline: 1.25rem } .ask ul, .p1 :is(table, tbody), .p3 :is(table, tbody, tr, td), .p5 :is(table, tbody, tr, td), .lines > div { display: block } .p1 tr { display: grid; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 0 .5rem } .p1 tr > :first-child { grid-row: 1; grid-column: 1 / span 2 } .p1 tr > :not(:first-child) { grid-row: 2; padding: 0 } .p1 td b { min-width: 2.4rem; padding: .3rem .5rem } .p1 th { padding: 0; border: 0 } :is(.p1, .p3, .p5) td { width: auto !important; min-width: 0; padding: .4rem 0 !important; border: 0 } :is(.p1, .p3, .p5) tr { padding: .6rem 0; border-bottom: 2px solid var(--line) } .p5 { padding-inline: 1.25rem } .check > summary { flex-wrap: wrap } ol > li { padding-inline-start: 4.4rem } }
 @media print { html { background: none } body { padding: 0 } * { print-color-adjust: exact } }
