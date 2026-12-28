@@ -520,21 +520,21 @@ syncBuiltinESMExports();`);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md', 'report-one.md', 'ticket.md']);
   assert.doesNotMatch(await briefs(['## No ticket', 'so nothing is approved', 'Its text is a claim', '## How this project does it']), /moved on/);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md'], 'a new first read leaves no report and no ticket of the earlier one');
-  // On top of another pull request: the base stands still, and newer code of the shared branch uses what this one changes.
+  // On top of another pull request, and newer code of the shared branch uses what this one changes.
   env.PR_BASE = 'feature'; sh(dir, 'push', '-q', 'origin', 'main:feature');
   const other = newRepo({ files: NODE }); sh(other, 'remote', 'set-url', 'origin', sh(dir, 'remote', 'get-url', 'origin'));
   sh(other, 'fetch', '-q', 'origin'); sh(other, 'switch', '-q', '-C', 'main', 'origin/main'); commit(other, 'newer.js', "import './late.js';\n"); sh(other, 'push', '-q', 'origin', 'main');
   const text = await briefs(['`origin/main` is 1 commit(s) ahead']), tree = /git show (\w+):<file>` and/.exec(text)[1];
   assert.doesNotMatch(text, /origin\/feature/); assert.deepEqual(mine(), before);
   assert.match(sh(dir, 'show', tree + ':late.js'), /d > 9/); assert.match(sh(dir, 'show', tree + ':newer.js'), /late\.js/);
-  // The answer is short, so the page holds all of it: also a note that nobody answered.
   const comments = file('The null check: done, late.js:2'), page = (wanted, code) => says(review(dir, 'done', '--pr', '7', comments), wanted, code);
   await review(dir, 'add', 'one', file('Bug | late.js:3 | the 10th | late\nSmall | late.js:1 | a | b'), '--pr', '7');
   await page(/both reports come first/, 2);
   await review(dir, 'add', 'two', file(CHECKED + 'Bug | late.js:2 | null | false\nAsk | late.js:3 | UTC? | a day too late'), '--pr', '7');
   assert.doesNotMatch(await reviewed(dir, /Nobody reads this one again/, 'answer', '1', 'refused', 'late.js:3 is what\nthe ticket asks', '--pr', '7'), /second read/);
-  const html = fs.readFileSync(new URL(/file:\S+/.exec(await page(/^1 small note\(s\) stand\. All is on the page: file:/, 0))[0]), 'utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  const html = fs.readFileSync(new URL(/file:\S+/.exec(await page(/^Do not merge yet: note 3\n1 small note\(s\).* file:/, 0))[0]), 'utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   for (const part of ['1 refused: late.js:3 is what the ticket asks Bug late.js:3 the 10th late', '2 stands Small late.js:1 a b', '3 stands Bug late.js:2 null false', 'Ask late.js:3 UTC? a day too late', 'The null check: done, late.js:2', 'Check who is late late.js:3 nobody']) assert.ok(html.includes(part), part + '\n' + html);
+  await review(dir, 'answer', '3', 'refused', 'late.js:2 x', '--pr', '7'); await page(/^Merge\n1 small/, 0);
 });
 test('the gate at the end names all that is missing at once; a whole part passes, stands above the plan, and only then the push is free', async () => {
   const dir = newRepo({ files: NODE, commit: true }), push = async (kind, wanted, talk = []) => { const r = await guard('git push -u origin fix/a', { cwd: dir, transcript: said(dir, talk) }); assert.equal(r.kind, kind, r.text); assert.match(r.text, wanted); };
