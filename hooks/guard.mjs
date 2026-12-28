@@ -477,7 +477,7 @@ function judgeCommit(rest, odd, at, settings) {
   if (stagedUnread) deny('The files added in this same command cannot be read here. Run git add alone, then git commit alone.');
   if (has(/^--pathspec-from-file/)) deny(`This commit takes its files from a list. ${form}`);
   const files = [...rest.filter((a, i) => a && !a.startsWith('-') && !TAKES.test(rest[i - 1] ?? '')), ...staged];
-  // The words of this commit. The whole command only when the message, or a file that goes in, comes from another part of it.
+  // The words of this commit. The whole command only when the message, or a file, comes from another part of it.
   let message = rest.map((a) => a.replace(/^(?:-[a-zA-Z]*m|--(?:message|trailer)=)/, '')).join('\n'),
     whole = odd.some(Boolean) || /^-\w*m$/.test(rest.at(-1)) || files.some((f) => written.includes(path.basename(f)));
   rest.forEach((a, i) => {
@@ -674,7 +674,7 @@ function outgoing(missing) {
   return { url: urls[0].replace(/\/\/[^/@]*@/, '//'), refs, commits };
 }
 
-/** What this push replaces on origin, for the question, and which branches still stand on it. Refuses when somebody else put a commit there. */
+/** What this push replaces on origin, for the question, and which branches still stand on it. Refuses for a commit of somebody else. */
 function replacedBy(branch, there, refs) {
   const { theirs } = lib.onOrigin(here, refs);
   if (theirs.length)
@@ -745,7 +745,7 @@ function lacksPart(text) {
   return `the plan has ${parts} parts, so the text file begins with the line \`Part <n> of ${parts}\`. No split? Take the table of the parts out of the plan and keep it again`;
 }
 
-/** The commits that this pull request would show, for the question. More than the one of this branch, and what colleagues put on it, is missing. */
+/** The commits that this pull request would show, for the question. More than that of this branch and of colleagues is missing. */
 function showing(branch, base, refs, missing, isRelease) {
   const commit = refs.get('refs/heads/' + base),
     titles = (commits) => commits.map((c) => c.title).join('; ');

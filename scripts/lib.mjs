@@ -40,7 +40,7 @@ export const branchOf = (cwd) => tryGit(cwd, ['symbolic-ref', '-q', '--short', '
 export const treeOf = (cwd, commit = 'HEAD') => git(cwd, ['rev-parse', commit + '^{tree}']).trim();
 /** The names of branches that a team shares. */
 export const SHARED = /^(?:main|master|staging|develop|dev|prod|production|release(?:[/_-].*)?)$/i;
-/** Asks once which branch this project opens with. Then it says of any branch whether it is that one, or has such a name. */
+/** Asks once which branch this project opens with. Then: is a branch that one, or has it such a name? */
 export function sharedIn(cwd) {
   const first = tryGit(cwd, ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD']);
   return (branch) => SHARED.test(branch) || first === 'refs/remotes/origin/' + branch;
@@ -50,7 +50,7 @@ export const inClone = (cwd, commits) =>
   [...git(cwd, ['cat-file', '--batch-check'], { input: commits.join('\n') + '\n' }).matchAll(/^(\w+) (?:commit|tag) \d+$/gm)].map(
     (m) => m[1],
   );
-/** For `--stdin` of git: what these commits hold and none of the others does, as far as this clone knows the others. */
+/** For `--stdin` of git: what these commits hold and none of the others that this clone knows. */
 export const onlyIn = (cwd, commits, others) => [...commits, ...inClone(cwd, others).map((id) => '^' + id)].join('\n') + '\n';
 /** The files of a page or a server in JavaScript or TypeScript. */
 export const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -58,7 +58,7 @@ export const JS = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
 export const linesOf = (cwd, args, opts) => git(cwd, args, opts).split('\n').filter(Boolean);
 /** The files that differ between two commits or trees. */
 export const differing = (cwd, a, b) => linesOf(cwd, ['diff', '--no-renames', '--name-only', a, b]);
-/** The same commits, the newest first: the id, the title, and whether the developer is both author and committer. */
+/** The same commits, the newest first: the id, the title, and whether the developer is author and committer. */
 export function commitsOnlyIn(cwd, commits, others, ...more) {
   const me = /<(.+)>/.exec(tryGit(cwd, ['var', 'GIT_COMMITTER_IDENT']))?.[1].toLowerCase(),
     log = ['log', '--topo-order', '--format=%H%x00%ae%x00%ce%x00%h %s (%an)', '--stdin', ...more];
@@ -86,7 +86,7 @@ export function baseOf(cwd, commit = 'HEAD') {
   return best;
 }
 
-/** The branch that a pull request of HEAD goes into: a lower branch of the developer or a colleague when it stands on one, else the shared one. */
+/** The branch that a pull request of HEAD goes into: a lower branch when it stands on one, else the shared one. */
 export function intoOf(cwd) {
   if (process.env.SANAD_BASE) return baseOf(cwd).into ?? baseOf(cwd).name;
   const { known, bases, isThere } = onOrigin(cwd),
@@ -147,7 +147,7 @@ export function keepForLater(cwd, it, always) {
     );
   keepData(dataFile(cwd, 'project'), it);
 }
-/** The data that comes back when the app starts: what every task needs, then that of this branch. Its own version of a file goes first. */
+/** The data that comes back when the app starts: what every task needs, then that of this branch, which wins. */
 export function allData(cwd) {
   const [project, branch] = bothLists(cwd);
   return [...project.map((it) => branch.find(isSame(it)) ?? it), ...branch.filter((it) => !project.some(isSame(it)))];
@@ -159,7 +159,7 @@ export const isTaken = (cwd, it) =>
     .some((one) => isSame(it)(one) && one.place !== it.place && one.text !== it.text);
 /** Whether the second PC answered last, and when. */
 export const secondFile = (cwd) => path.join(path.dirname(stateDir(cwd)), 'second-pc.json');
-/** Is a second PC set, and not known to be off? What was seen more than 30 minutes ago says nothing any more. */
+/** Is a second PC set, and not known to be off? What is older than 30 minutes says nothing. */
 export function hasSecondPc(cwd) {
   const last = readJson(secondFile(cwd)),
     isOff = last?.off && Date.now() - last.at < 30 * 60_000;
@@ -173,9 +173,9 @@ export function lastPassed(cwd, base) {
 }
 export const acceptFile = (cwd, tree) => path.join(stateDir(cwd), `accept-${tree}.json`);
 export const reviewFile = (cwd) => path.join(stateDir(cwd), `review-${(branchOf(cwd) || 'no-branch').replace(/[^\w.-]/g, '_')}.json`);
-/** Did this branch pass the gate of `review done`? The first plan makes it. A branch whose plan is older has none and is not held back. */
+/** Did this branch pass the gate of `review done`? A branch whose plan is older has none and is not held back. */
 export const gateFile = (cwd) => reviewFile(cwd).replace(/\.json$/, '/gate.json');
-/** What Sanad's browser opened in the app of this folder: the code it ran, the links, and the accounts. */
+/** What Sanad's browser opened in the app of this folder: the code, the links, the accounts. */
 export const openedFile = (cwd) => path.join(stateDir(cwd), `opened-${path.basename(topOf(cwd))}.json`);
 /** An address of this PC as `port 3000/path`: only what was opened is given as a link. */
 export const noLink = (text) => text.replace(/https?:\/\/(?:localhost|127\.0\.0\.1):(\d+)/g, 'port $1');
@@ -226,7 +226,7 @@ function arrivals(cwd, branch, commits, outside) {
   }
   return came;
 }
-/** The parents of each commit that these hold and the others do not. Asked once, and then followed here: git is one process, not one for each. */
+/** The parents of each commit that these hold and the others do not. Asked once: git is one process, not one for each. */
 const parentsOf = (cwd, commits, others) =>
   new Map(
     linesOf(cwd, ['rev-list', '--parents', '--stdin'], { input: onlyIn(cwd, commits, others) }).map((line) => {
@@ -241,13 +241,13 @@ function heldBy(parents, commit) {
   return found;
 }
 
-/** The log of a branch in this clone, the newest step first: the commit, and what git says about the step. */
+/** The log of a branch in this clone, the newest first: the commit, and what git says about the step. */
 const stepsOf = (cwd, branch) =>
   tryGit(cwd, ['log', '-g', '--format=%H%x00%gs', 'refs/heads/' + branch])
     .split('\n')
     .filter(Boolean)
     .map((line) => line.split('\0'));
-/** Where these branches of origin once were, as this clone saw it: for each name its commits, the newest first. */
+/** Where these branches of origin once were, as this clone saw it: their commits, the newest first. */
 function onceAt(cwd, names) {
   const were = new Map(names.map((name) => [name, []])),
     input = names.map((name) => `refs/remotes/origin/${name}\n`).join('');
@@ -257,7 +257,7 @@ function onceAt(cwd, names) {
   }
   return were;
 }
-/** Those of these pairs [base, commit] where the base has all the work of the commit already, as `<base> <commit>`. */
+/** The pairs [base, commit] where the base has all the work of the commit already, as `<base> <commit>`. */
 function taken(cwd, pairs) {
   if (!pairs.length) return new Set();
   const bases = [...new Set(pairs.map(([base]) => base))],
@@ -335,7 +335,7 @@ export function onOrigin(cwd, heads) {
   return { branch, known, there, isThere, others, theirs, above, merged, bases: basesOf(cwd, 'HEAD', others) };
 }
 
-/** Rule 3: a branch is one commit on top of another branch of origin, before and after its first push. Null, or what is wrong and the way out. */
+/** Rule 3: a branch is one commit on top of another branch of origin, always. Null, or what is wrong and the way out. */
 function notOne(cwd, { branch, known, there, isThere, others, theirs, above, merged, bases }) {
   // On top of somebody else's commit a merge of the shared branch stays as it is: it is no change of ours.
   const ours = commitsOnlyIn(cwd, ['HEAD'], others, ...(theirs.length ? ['--no-merges'] : []));
@@ -406,7 +406,7 @@ export function shownIn(cwd, base, commit, heads) {
 const JOINS = /^(?:merge |pull|rebase|commit \(merge\))/;
 /** `git switch -C` puts the branch and its files on another commit. */
 const MOVES = /^branch: Reset to /;
-/** Git picks a commit only when the files are those of the commit below. So right after a reset this shows that the files came along. */
+/** Git picks a commit only when the files are those of the commit below: after a reset this shows that they came along. */
 const PICKS = /^(?:cherry-pick|commit \(cherry-pick\))/;
 
 /**
@@ -454,7 +454,7 @@ const versionsOf = (lines) => lines.map((l) => l.replace(/^:\S+ \S+ \S+ (\S+) \S
 const changes = (cwd, from, to) => versionsOf(linesOf(cwd, ['diff', ...RAW, from, to]));
 /** Every version of a file that this commit went through since the others. */
 const versions = (cwd, commit, others) => versionsOf(linesOf(cwd, ['log', '-m', '--format=', ...RAW, commit, '--not', ...others]));
-/** Files as they are in commits, each named as `<commit>:<file>`: a question for its text, '' when it is not there. One git reads them all. */
+/** Files as they are in commits, each named as `<commit>:<file>`: a question for its text, '' when it is not there. */
 function textsIn(cwd, names) {
   const texts = new Map(),
     wanted = [...new Set(names)].filter((name) => !name.includes('\n')),
@@ -479,7 +479,7 @@ const renamed = (cwd, from, to) =>
       return [old, name];
     }),
   );
-/** Does a file with a conflict lack more of the base than the lines in conflict? Those were chosen by hand in a merge. */
+/** Does a file with a conflict lack more of the base than the lines in conflict, which a hand chose? */
 function lacksMore(cwd, textIn, { held, base, file, name }) {
   const place = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-merge-')),
     now = textIn('HEAD', name);
@@ -571,7 +571,7 @@ function undone(cwd, { before, joined, held, base, newest }) {
   return [...new Set(found.map((name) => theirs.get(name)?.file ?? name))].sort();
 }
 
-/** What HEAD still needs before it may go out. Words typed before `since` answer nothing. The guard gives the branches that origin has now. */
+/** What HEAD still needs before it may go out. Words typed before `since` answer nothing. The guard gives origin's branches of now. */
 export function openPoints(cwd, heads) {
   const tree = treeOf(cwd),
     tool = (name) => `node "${ROOT}/scripts/${name}.mjs"`,
@@ -647,7 +647,7 @@ export const alive = (pid) => {
 /** Stops a program that Sanad started, with its children. */
 export const killTree = (pid) =>
   win ? spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }) : process.kill(-pid, 'SIGKILL');
-/** The exit code of check and prove on the second PC when a tool or a package is missing there: then they run on the first. */
+/** The exit code of check and prove when the second PC lacks a tool or a package: then they run on the first. */
 export const MISSING_THERE = 3;
 /** Ends a tool with the code of its work, or with 2 and one line. */
 export const finish = (name, work) =>
@@ -665,7 +665,7 @@ export const start = (name, url, main) => {
     finish(name, main(process.argv.slice(2)));
 };
 
-/** Runs one command into a log file, however long it takes. Silent for `quiet` minutes: it is stopped with its children. */
+/** Runs one command into a log file. Silent for `quiet` minutes: it is stopped with its children. */
 export const runToLog = (cmd, { cwd, env = process.env, log, quiet = 10 }) =>
   new Promise((done) => {
     const out = fs.openSync(log, 'w');

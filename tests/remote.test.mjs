@@ -70,7 +70,7 @@ test('packages are installed there once per lock file, and what they rewrite in 
 test('no second PC: no word about it. No answer: it runs here and says so. A saved address is tried too', async () => {
   const { dir, env, tool, home } = twoPcs();
   const asleep = (wanted) => says(tool('check', [], { FAKE_SLEEPS: 'second' }), wanted, 0);
-  // The stand-in never answers and never ends, so a check that ends did not wait for it.
+  // The stand-in never ends, so a check that ends did not wait for it.
   await asleep(/^check: runs on this PC, because the second PC does not answer\.\ncheck: passed/);
   sh(dir, 'config', 'sanad.remoteAddress', '192.0.2.7');
   await asleep(/on the second PC/);
@@ -106,7 +106,7 @@ test('Python packages are installed there once per lock file, and a tool that is
   write(only, 'here.cmd', '@echo --- PASS: here\r\n');
   write(only, 'here', '#!/bin/sh\necho "--- PASS: here"\n');
   fs.chmodSync(only + '/here', 0o755);
-  // The stand-in shares this machine, so the tool looks into its folder: on the second PC the home folder is another one.
+  // The stand-in shares this machine, so the tool looks into its folder.
   write(dir, 'where.mjs', "import os from 'node:os';\nif (os.homedir() === process.env.FAKE_HOME) { console.log('sh: some-tool: command not found'); process.exit(127); }\nconsole.log('--- PASS: here');\n");
   sh(dir, 'add', 'where.mjs');
   sh(dir, 'commit', '-qm', 'where');
@@ -188,7 +188,7 @@ test('the next job there takes down the containers of an app whose session is ov
 test('two jobs make their first copy at the same moment: the second one waits for that copy, and both run there', async () => {
   const { dir, work, tool } = twoPcs(), code = work + '/code', other = `${work}/runs/${process.pid}.json`, commit = sh(dir, 'rev-parse', 'HEAD');
   await tool('remote', ['run', 'node -v']); fs.rmSync(code, { recursive: true, maxRetries: 9 });
-  // This test is the other job: its record is being written, and its copy is half made.
+  // This test is the other job: its copy is half made.
   write(code, 'half.txt', ''); fs.writeFileSync(other, '');
   let over = false; const check = tool('check').finally(() => (over = true)), still = async () => { for (let i = 0; i < 15 && !over; i++) await new Promise((go) => setTimeout(go, 200)); return !over; };
   assert.ok(await still(), 'nobody knows yet where the other one works');
@@ -270,7 +270,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
     { tree: true, links: [link('/loans')], accounts: ['student'], pages: [`student ${link('/loans')} ${link('/in')}`] }, null, null, null, null, null, null,
     { tree: true, links: [link('/docs')], accounts: ['admin'], pages: [`admin ${link('/docs')} `] }, null, null, null]);
 });
-for (const where of ['there', 'here']) test(`one start file starts the app ${where}; a new commit starts only the server again, only when its files changed`, async (t) => {
+for (const where of ['there', 'here']) test(`one start file starts the app ${where}; a new commit starts only the server again, only when its files changed, no tests`, async (t) => {
   const { dir, work, env, tool, home } = twoPcs({ 'box/main.py': '1\n', 'api/serve.mjs': SERVE, 'web.mjs': SERVE, 'tests/db.test.js': LATE_TEST + "test('db', () => assert.equal(process.env.TRY_TEST_DB, 'a \"quoted\" value'));\n" });
   if (where === 'here') sh(dir, 'config', '--unset', 'sanad.remoteHost');
   const start = path.join(stateDir(dir), 'start.mjs'), docker = fakeDocker(home, env);
@@ -292,7 +292,7 @@ for (const where of ['there', 'here']) test(`one start file starts the app ${whe
   const pid = (text) => text.split(' ')[0], [page, server] = await now(); assert.match(server, /^\d+ \/api\/v1 /);
   lateAfter(dir, 8);
   let next = await now(); assert.match(next[0], /d > 8/); assert.deepEqual(next.map(pid), [page, server].map(pid), 'nothing was started again');
-  commit(dir, 'api/more.js', '1;\n');
+  commit(dir, 'api/A.Tests/a.js', ''); assert.equal(pid((await now())[1]), pid(server)); commit(dir, 'api/more.js', '1;\n');
   next = await now(); assert.equal(pid(next[0]), pid(page)); assert.notEqual(pid(next[1]), pid(server));
   await says(tool('check'), /3 test\(s\) ran/, 0);
   const box = () => docker().filter((l) => /box/.test(l) && !/^wait/.test(l)).map((l) => l.replace(/[\w.-]+-box/g, 'BOX').replace(/sanad\.app=\d+@\S+/, 'OURS')),
@@ -350,9 +350,9 @@ test('app fill puts data into the running app, never into the database of the te
   write(home, 'foreign', ''); await fill(/db is not a container of this app/, 1, rows); fs.unlinkSync(home + '/foreign');
   for (const sql of ['\\c "host=10.0.0.1"', 'select 1;\n\\! curl x', 'select 1;\\c "host=10.0.0.1"', 'select 1\\! curl x', 'select 1 \\gx | curl x', '\\echo `curl x`', "COPY loans FROM PROGRAM 'curl x';", 'SELECT * FROM dblink(1);']) await fill(/can leave this database\. Only plain data goes in/, 1, text('far.sql', sql));
   assert.equal(filled().length, 2, 'nothing of them went in'); assert.deepEqual(['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => it.name)), [['users.sql'], ['rows.sql']]);
-  // Another service starts again: the data without a service name stays as it is in the one that did not.
+  // Another service starts again: the data of the one that did not stays as it is.
   const made = () => docker().filter((l) => /^create --name \S+-server /.test(l)).length; commit(dir, 'api/x.js', '1;\n'); await tool('remote', ['app', 'wait']); assert.equal(made(), 2); assert.equal(filled().length, 2, 'no row goes in twice');
-  // The same name from another folder: the corrected file or another one, and only the caller knows. Names in other letters stay apart.
+  // The same name from another folder: the corrected file or another one, and only the caller knows.
   const row = (name, n) => text(name, `INSERT INTO loans VALUES (${n});`), kept = () => ['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => /\((\d+)/.exec(it.text)[1]));
   await fill(/nothing is filled in: other data is kept as rows\.sql, from another folder[^\n]*--instead[^\n]*another name/, 2, row('other/rows.sql', 12)); assert.equal(filled().length, 2); await fill(/rows\.sql is in/, 0, row('other/rows.sql', 12), '--instead'); assert.deepEqual(kept(), [['1'], ['12']]);
   await fill(/rows\.sql is in/, 0, rows, '--instead'); for (const [name, n] of [['بيانات.sql', 21], ['حسابات.sql', 22]]) await fill(/\.sql is in/, 0, row(name, n)); assert.deepEqual(kept(), [['1'], ['11', '21', '22']]);

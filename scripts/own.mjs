@@ -29,7 +29,7 @@ export const onlyDocker = (part) => !!part?.tests && commandsOf(part).every((cmd
 
 export const CI_FILE = /^\.github\/workflows\/|(?:pipelines[^/]*|gitlab-ci)\.ya?ml$|Jenkinsfile$/;
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
-/** What CI says about a part: the files that name it, else all. The version of a borrowed action does not count. */
+/** What CI says about a part: the files that name it, else all, without the versions of borrowed actions. */
 export function ciOf(top, folder) {
   const files = git(top, ['ls-files'])
       .split('\n')
@@ -78,7 +78,7 @@ export function behind(cwd, cmd) {
 const hidesDocker = (cwd, cmd, depth = 4) =>
   behind(cwd, cmd).some((text) => DOCKER_WORD.test(text) || (depth > 0 && hidesDocker(cwd, text, depth - 1)));
 
-/** Why these commands cannot be kept as they are, or ''. Only `docker compose run` can be kept apart from the developer's containers. */
+/** Why these commands cannot be kept, or ''. Only `docker compose run` can be kept apart from the developer's containers. */
 export function refusal(top, folder, part) {
   for (const cmd of commandsOf(part)) {
     if (hidesDocker(path.join(top, folder), cmd))
@@ -93,11 +93,11 @@ export function refusal(top, folder, part) {
 
 /** `docker compose run`, with whatever options stand before the word run. */
 const RUN = /\bdocker[- ]compose(?:\s+-[\w-]+(?:(?:\s+|=)[^\s-]\S*)?)*\s+run\b/g;
-/** What `run` could publish or name for the whole PC. It stands before the service; later the same letters mean something else. */
+/** What `run` could publish or name for the whole PC. It counts only before the name of the service. */
 const PUBLIC =
   /(docker compose\b.*?\brun(?:\s+-\S+(?:\s+[^-\s]\S*)?)*?)\s+(?:--service-ports|-P|(?:-p|--publish|--name)(?:\s+|=)\S+)(?=\s)/;
 
-/** `docker compose` with the options that name its files and its project. We set those ourselves. */
+/** `docker compose` with the options that name its files and its project. We set those. */
 const COMPOSE = /\bdocker[- ]compose((?:\s+(?:-f|--file|-p|--project-name)(?:\s+|=)\S+)*)/g;
 const DOCKER = JSON.parse(process.env.SANAD_DOCKER ?? '["docker"]'); // the tests put a stand-in here
 export const docker = (args, opts) =>
@@ -118,7 +118,7 @@ const READY = [
 const PACKAGES =
   /(?:^|\/)(?:requirements[^/]*\.(?:txt|in)|pyproject\.toml|setup\.(?:py|cfg)|Pipfile|package\.json|[^/]*[.-]lock[^/]*|go\.(?:mod|sum)|Cargo\.toml|Gemfile|composer\.json|pom\.xml|[^/]*\.gradle(?:\.kts)?|[^/]*\.\w+proj)$/;
 
-/** Removes what one run started, found by its own project name. Nothing else carries that name. */
+/** Removes what one run started, found by its own project name. */
 function takeDown(project) {
   const label = ['--filter', `label=${OURS}=${project}`];
   const removes = { 'ps -aq': 'rm -f -v', 'volume ls -q': 'volume rm -f', 'network ls -q': 'network rm' }; // in this order
@@ -127,7 +127,7 @@ function takeDown(project) {
     if (ids.length) docker([...remove.split(' '), ...ids]);
   }
 }
-/** What a run left behind that was stopped half way: its name ends with the process that is gone. */
+/** What a stopped run left behind: its name ends with the process that is gone. */
 export function sweep(state) {
   const gone = (name) => /^sanad2-\w+-\d+$/.test(name) && !alive(Number(name.split('-')[2])),
     label = ['--filter', 'label=' + OURS, '--format', `{{.Label "${OURS}"}}`];
@@ -139,7 +139,7 @@ export function sweep(state) {
 export const APP = 'sanad.app';
 /** This PC in such a label. Windows and the Linux in it have one name, and do not see each other's processes. */
 export const HERE = `${os.hostname()}/${process.platform}`;
-/** Takes down the containers of an app whose process on this PC is gone. Others, and those of a living app, stay. */
+/** Takes down the containers of an app whose process on this PC is gone. All others stay. */
 export function sweepApps() {
   const all = linesOf(['ps', '-a', '--filter', 'label=' + APP, '--format', `{{.ID}}|{{.Names}}|{{.Image}}|{{.Label "${APP}"}}`]),
     left = all
@@ -170,7 +170,7 @@ function composeFiles(top, cwd, options) {
   }
 }
 
-/** Where a mount lies in the project, '' for all of it. Null: outside, or no mount of a folder or file. */
+/** Where a mount lies in the project, '' for all of it. Null: outside, or no mount of files. */
 function inProject(top, { type, source = '' }) {
   const inside = type === 'bind' ? path.relative(top, source).replace(/\\/g, '/') : '..';
   return inside.startsWith('..') || path.isAbsolute(inside) ? null : inside;
@@ -203,7 +203,7 @@ function sendCode(top, code) {
   return '';
 }
 
-/** The second compose file: what must differ from the project's own, for the services that the commands need. */
+/** The second compose file: what must differ from the project's own. */
 function differences(top, project, config, needed) {
   const { services } = config,
     users = (source) => needed.filter((name) => services[name].volumes?.some((v) => v.type === 'volume' && v.source === source)).length,
@@ -254,7 +254,7 @@ function differences(top, project, config, needed) {
   return out.join('\n') + '\n';
 }
 
-/** The image of a service that is built here. The code comes in by its mount: a new image only for new packages or a new Dockerfile. */
+/** The image of a service that is built here. The code comes in by its mount: new only for packages or a Dockerfile. */
 function imageOf(top, name, { build, volumes = [] }) {
   const dockerfile = path.resolve(build.context, build.dockerfile ?? 'Dockerfile'),
     text = textOf(dockerfile) || build.dockerfile_inline || '',
@@ -269,7 +269,7 @@ function imageOf(top, name, { build, volumes = [] }) {
   return { repo, tag: `${repo}:${mounted ? hash(recipe.replace(/\r/g, '')) : 'latest'}`, mounted };
 }
 
-/** Makes the containers of one part ready. Gives the environment of its commands and how to end it, or `failed` with the reason. */
+/** Makes the containers of one part ready. Gives the environment of its commands and how to end it, or `failed`. */
 async function containers({ top, cwd, part, env, log }) {
   const project = `sanad2-${hash(cwd)}-${process.pid}`,
     options =
@@ -351,7 +351,7 @@ async function containers({ top, cwd, part, env, log }) {
   const beside = names.filter((name) => !main.includes(name)),
     up = await compose(beside.length ? 'up -d ' + beside.join(' ') : 'create ' + main.join(' '));
   if (up.code) return failed(up.text);
-  // Other code reaches them only through the volume: not an image that holds the code, and not a server that runs on it already.
+  // Other code reaches them only through the volume: no image that holds the code, and no server that runs already.
   const mounts = (name) => (services[name].volumes ?? []).some((v) => inProject(top, v) !== null),
     lasting = sources.length && built.every(mounts) && !beside.some(mounts);
   return { env: set(), done, again: lasting && (() => sendCode(top, code)) };
@@ -372,7 +372,7 @@ async function serve(how) {
   return { env: set.env, failed: old && set.again(), done() {} };
 }
 
-/** The jobs of one part for `runPlan`: its tests on the groups of chosen files, one after the other, and beside them its quick checks. */
+/** The jobs of one part for `runPlan`: its tests, one group of files after the other, and beside them its quick checks. */
 export function jobsOf(top, folder, part, groups) {
   const cwd = path.resolve(top, folder),
     tests = groups.flat(),

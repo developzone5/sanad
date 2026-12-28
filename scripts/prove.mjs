@@ -64,7 +64,7 @@ async function tryRule(copy, { file, from, to, instead, tests }) {
     line = failed[0].text.split('\n').find((l) => /not ok|\[FAIL\]|✗|×|✖|●|^FAILED|^\s*Failed /.test(l)) ?? '';
   return answer(0, 'is proven. Without it a test fails: ' + (test?.name ?? line.trim()).slice(0, 200));
 }
-/** Tries all rules, and last the tests with every rule in place: so they pass also on what the runs before left in the database. */
+/** Tries all rules, and last the tests with every rule in place: they pass also on what the runs before left behind. */
 async function tryAll(copy, rules) {
   const codes = [];
   for (const rule of rules) {
@@ -102,7 +102,7 @@ async function main(args) {
   if (there !== null) return there;
   const own = ownTests(top),
     nearest = (file) => (wide ? planFor(top, [file]).tests : []),
-    // A migration in SQL or a settings file has no tests of its own language: any test of the branch may be about it.
+    // SQL or a settings file has no tests of its own language: any test of the branch may be about it.
     fits = (test, file) => !isCode(file) || sameKind(test, file) || path.extname(test) === path.extname(file);
   for (const rule of rules) rule.tests = [...new Set([...own.filter((t) => fits(t, rule.file)), ...nearest(rule.file)])];
   const copy = copyOf(top);

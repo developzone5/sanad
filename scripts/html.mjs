@@ -1,6 +1,6 @@
 // html.mjs: makes one page of a Markdown text. It escapes all it shows and loads nothing: the pictures stand inside the page.
 // A page with numbered parts, a plan, shows the first six and folds the others. Its signs give the colors, and the page shows words in
-// their place. The code of parts 2 and 3 has the explanation beside each line, and a block named `change` shows what git says of one file.
+// their place. Code of parts 2, 3 and 5 has its explanation beside each line, and a block named `change` shows one file from git.
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, textOf } from './lib.mjs';
@@ -12,7 +12,7 @@ const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*
 const PATH = /^((?:[^\s/:]+\/)+)([^\s/]+\.\w+(?::[\d-]+)?)$/;
 /** Arabic words in a row with the numbers between them, or all that stands in brackets without a Latin letter. */
 const ARABIC = /(?<=\()[^()A-Za-z]*\p{scx=Arabic}[^()A-Za-z]*(?=\))|\p{scx=Arabic}+(?:[\s\d.,:/-]+\p{scx=Arabic}+)*/gu;
-/** Latin words in a row with all between them, such as `.NET`, `C#` or `Release 5 (beta)`, and a number with a sign, such as 2026-12-27, -5 or 90%. */
+/** Latin words in a row with all between them, such as `C#` or `Release 5 (beta)`, and a number with a sign, such as -5 or 90%. */
 const LATIN =
   /(?:(?<=^|[\s(«"'])[.@#$~/\\-]+)?(?:\d[\d.,]*)?[A-Za-z](?:[^\p{scx=Arabic}()]|\([^\p{scx=Arabic}()]*\))*|(?<![\d.,])[+−-]?\d+(?:[-–+/]\d+)+%?|(?<![\d.,])[+−-]\d[\d.,]*%?|\d[\d.,]*%/gu;
 
@@ -22,6 +22,7 @@ const SAYS = {
     0: { '✔': 'Closed', '✘': 'Left', was: 'Before', now: 'Now' }, // in "What was done"
     1: { '✘': 'The cause:' },
     4: { '★': 'My advice:', '✔': 'If yes:', '✘': 'If no:', '§': 'Where it is said:' },
+    5: { '✔': 'You should see:' },
     sides: { front: 'Front-end', back: 'Back-end' },
     skip: 'You can skip this.',
     passed: 'Passed:',
@@ -30,6 +31,7 @@ const SAYS = {
     0: { '✔': 'ما أُغلق', '✘': 'ما بقي', was: 'قبل', now: 'الآن' },
     1: { '✘': 'السبب:' },
     4: { '★': 'رأيي:', '✔': 'إذا نعم:', '✘': 'إذا لا:', '§': 'أين ذُكر:' },
+    5: { '✔': 'المفروض تشوف:' },
     sides: { front: 'فرونت اند', back: 'باك اند' },
     skip: 'تقدر تتخطاها.',
     passed: 'نجحت:',
@@ -77,7 +79,7 @@ function colored(lines) {
     }),
   );
 }
-/** The way a text goes, as most of its words do. '' when none wins: as the page. Code and brackets, the place of a translation, do not count. */
+/** The way a text goes, as most of its words do. '' when none wins: as the page. Code and brackets do not count. */
 function wayOf(text) {
   const own = text.replace(/`[^`]*`|\([^()]*\)/g, ''),
     count = (word) => own.match(word)?.length ?? 0,
@@ -222,10 +224,9 @@ export function pageOf(markdown, ...folders) {
         lines.shift();
         if (/\bchange\s*$/.test(line)) html += changed(code);
         else
-          html +=
-            part === 2 || part === 3
-              ? `<div class="lines">${place}${withWhy(flush(code), part)}</div>`
-              : `<pre dir="ltr">${words(code.join('\n'))}</pre>`;
+          html += [2, 3, 5].includes(part)
+            ? `<div class="lines">${place}${withWhy(flush(code), part)}</div>`
+            : `<pre dir="ltr">${words(code.join('\n'))}</pre>`;
         place = '';
       } else if (line.includes('|') && /^[\s:|]*-[\s:|-]*$/.test(lines[0])) {
         const [, ...rows] = take((l) => l.includes('|')),
@@ -237,7 +238,7 @@ export function pageOf(markdown, ...folders) {
             part,
             true,
           ),
-          [, bad, name, more] = (part === 2 && /^(?:(✘)\uFE0F?\s*)?\*\*(.+?)\*\*\s*(.*)$/u.exec(text)) || [],
+          [, bad, name, more] = ([2, 5].includes(part) && /^(?:(✘)\uFE0F?\s*)?\*\*(.+?)\*\*\s*(.*)$/u.exec(text)) || [],
           item = name
             ? `<li${classed(GOOD[bad])}>${tag('h3', name, inline(name))}${tag('p', more, inline(more))}${below}</li>`
             : lined('li', text, part, below),
@@ -256,7 +257,7 @@ export function pageOf(markdown, ...folders) {
   }
   /** Lines of code, and beside each what it does. */
   function withWhy(code, part) {
-    const signs = code.map((line) => (part === 3 && /^[+-](?![+-])/.exec(line)?.[0]) || '');
+    const signs = code.map((line) => (part !== 2 && /^[+-](?![+-])/.exec(line)?.[0]) || '');
     const told = flush(code.map((line, i) => (signs[i] ? ' ' + line.slice(1) : line))).map((line) => explained(line, arabic)),
       shown = colored(told.map((it) => it.code));
     return told
@@ -275,7 +276,7 @@ export function pageOf(markdown, ...folders) {
       ? words(line)
       : `${words(line.slice(0, from))}<mark>${words(line.slice(from, end))}</mark>${words(line.slice(end))}`;
   }
-  /** One file of the branch, folded: what it did and does now, then its old and new lines as git gave them, each with its number. */
+  /** One file of the branch, folded: what it did and does now, then its old and new lines from git, with numbers. */
   function changed([row, ...lines]) {
     const [name, was, now] = cellsOf(row),
       [, folder, own] = /^(.*\/)?(.*)$/.exec(name.replace(/`/g, '')),
