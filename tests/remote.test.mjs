@@ -255,7 +255,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
   const student = (at, words) => ({ pages: ['student', at, words], code: 1 }), refused = (at, why) => new RegExp(`^No link: ${at} as student: ${why}`, 'm');
   assert.deepEqual(await Promise.all([
     wait({ page: port }, null, /^browser: blocked, because it is not on this PC: team\.example\.com$[^]*as student, teacher works[^]*^Open: \S+\/loans as student, after the sign-in at \S+\/in\nOpen: \S+\/admin as teacher, after[^]*\nOpen: \S+\/in$/m, roles, { pages: ['student', '/loans', 'loans of TODAY', 'teacher', '/admin', 'All loans', '-', '/in', 'Sign in'] }),
-    wait({ page: port }, null, /^Open: \S+\/loans as student/m, late, { pages: ['student', '/loans', 'Loans of today'], again: true }),
+    wait({ page: port }, null, /^Open: \S+\/loans as student/m, late, { pages: ['student', 'C:/x/Git/loans', 'Loans of today'], again: true }),
     wait({ page: port }, null, /The sign-in as student, teacher works[^]*No link: name the pages that changed: app wait <role> <path>/, roles),
     wait({ page: port }, null, refused('/denied', 'the words "Loans of today" are not on it\\. It says: library you may not see this'), roles, student('/denied', 'Loans of today')),
     wait({ page: port }, null, refused('/gone', 'it answers 404'), roles, student('/gone', 'Loans')),

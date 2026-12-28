@@ -14,7 +14,7 @@ The developer will build on this page alone. So answer each question from it, in
 2. Which way does the request take in the code, and at which stop does it go wrong? What does each line of code there do?
 3. What does each new line of the solution mean?
 4. Which value or rule was there before, where is it written, why was it there, and was it wrong? The change goes against none: say so.
-5. Why is the change here, and not in the shared place?
+5. How does the idea of the solution work? Which other solution or place comes to your mind first, and why is it not that one?
 6. What does the solution cost, and what stays?
 7. What must the developer decide, and what happens with yes and with no? Could you make the change by hand and see that it works?
 

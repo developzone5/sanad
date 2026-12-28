@@ -214,7 +214,7 @@ function hand(readers, text, commit, also = '') {
   save();
 }
 
-/** The lines of a report, without the marks of a list or of code around them. */
+/** The lines of a report, without marks around them. */
 const linesOf = (text) => text.split(/\r?\n/).map((l) => l.replace(/^[\s>*`-]+|[\s*`]+$/g, ''));
 const WHOLE = 'The whole report is needed again, with these lines';
 const has = (lines, name) => lines.some((l) => new RegExp(`^${name}\\W*\\|`, 'i').test(l));
@@ -370,7 +370,7 @@ function brief(ticketOfPr) {
   hand(both.slice(0, 1), change, commit, also);
 }
 
-/** Does this reason name a line of a file that is there: in the code that was read, or the kept plan or ticket? */
+/** Does this reason name a line of a file that is there? */
 function hasProof(why) {
   const files = [...list(pr ? ['ls-tree', '-r', '--name-only', review.asked.commit] : ['ls-files']), 'plan.md', 'ticket.md'];
   return [...why.matchAll(/:\d/g)].some(({ index }) => {
@@ -406,7 +406,7 @@ const examples = (text) =>
 
 /** What code says when there is nothing. */
 const NOTHING = /\b(?:null|undefined|None|nil|NaN)\b|\{\s*\}|\[\s*\]/g;
-/** The examples whose result only a programmer reads, such as `200, null`: no word in it says what somebody sees. */
+/** The examples whose result only a programmer reads, such as `200, null`. */
 const unreadable = (text) =>
   text.split('\n').flatMap((line) => {
     const numbers = examples(line),
@@ -486,6 +486,16 @@ function lacksOf(text) {
   if (silent.length)
     faults.push(`${silent.length} line(s) of code end without an explanation in the language of the page. First: ${silent[0].trim()}`);
   faults.push(...shown.flatMap((it) => invented(it, arabic)));
+  const told = shown.flatMap(({ code }) => code).map((line) => explained(line, arabic)),
+    names = new Set(told.flatMap(({ code }) => code.match(/[a-z_]\w{2,}/gi) ?? [])),
+    prose = parts
+      .slice(0, 6)
+      .flat()
+      .join('\n')
+      .replace(/```[^]*?```|`[^`\n]*`/g, ''),
+    mixed = new Set([prose, ...told.map(({ why }) => why)].join(' ').match(/[a-z_]\w{2,}/gi)).intersection(names);
+  if (arabic && mixed.size)
+    faults.push(`names of the code in Arabic sentences: ${[...mixed].join(', ')}. Say what happens, as a person sees it`);
   const answers = rowsOf(3)
     .filter((cells) => cells.length === 2 && isFull(cells))
     .map(String);
@@ -497,8 +507,11 @@ function lacksOf(text) {
   );
   need(
     3,
-    answers.length > 2 && [/^[^,]*(?:price|ثمن)/i, /^[^,]*(?:stays|يبقى)/i].every((word) => answers.some((it) => word.test(it))),
-    'the table of answers: why here, its price (ثمن الحل), what stays (ما الذي يبقى)',
+    answers.length > 2 &&
+      [/^[^,]*(?:price|ثمن)/i, /^[^,]*(?:stays|يبقى)/i, /^[^,]*(?:\bnot\b|ليش م|لماذا ل)/i].every((word) =>
+        answers.some((it) => word.test(it)),
+      ),
+    'the table of answers: why not the solution a developer thinks of first (ليش مو), its price (ثمن الحل), what stays (ما الذي يبقى)',
   );
   const questions = parts[3].flatMap((line, i) => (/^###\s/.test(line) ? [i] : []));
   need(4, questions.length, 'a question: ### Q1 <the question>. Nothing to decide? Leave the part out');
@@ -539,7 +552,7 @@ function plan(from, ticket) {
   writePage('plan', text, path.dirname(from));
   say(gaps ? `Kept: ${planPlaces}${gaps.length ? '\n' + GIVE : ''}` : `Kept: ${planFile}\nNobody gets its page yet. ${READER}`);
 }
-/** Takes in the answers of the reader. What it could not answer goes back into the plan. */
+/** Takes in the answers of the reader. */
 function read(from) {
   const lines = linesOf(from ? given(from) : textOf(0)),
     silent = [1, 2, 3, 4, 5, 6, 7].filter((n) => !lines.some((l) => new RegExp(`^${n}\\s*\\|.*\\p{L}{2}`, 'u').test(l)));
@@ -570,13 +583,13 @@ function codeOfBranch() {
     isName = (f) => PROSE.test(f) || MADE.test(f) || TEXTS.test(f);
   return { product: new Map([...lines].filter(([f]) => !isName(f) && !ofTests(f))), others: names.filter((f) => isName(f) && !ofTests(f)) };
 }
-/** The file that a row of "The code from start to end" speaks about, when the row says what it did and what it does now. */
+/** The file that a row of "The code from start to end" speaks about. */
 const fileOf = (line, product) => {
   const [name = '', ...told] = cellsOf(line),
     f = name.replace(/[`*]/g, '');
   return product.has(f) && told.length > 1 && told.slice(0, 2).every((it) => isFull([it])) ? f : '';
 };
-/** Puts the real change below the row of each file, and the names of the other files after the last one. */
+/** Puts the real change below the row of each file, and the other names after the last one. */
 function withCode(part, { product, others }) {
   const lines = part.split(/\r?\n/),
     files = lines.map((line) => fileOf(line, product)),
@@ -593,7 +606,7 @@ function withCode(part, { product, others }) {
   }
   return out.join('\n');
 }
-/** Does a line begin with this sign and say something? The page makes one list of all such lines, with its name. */
+/** Does a line begin with this sign and say something? */
 const hasList = (part, sign) => new RegExp(`^[-*+ \\t]*${sign}.*\\p{L}{2}`, 'mu').test(part);
 
 /** The one gate at the end: the part "What was done" is whole, or all that is missing is named at once. */

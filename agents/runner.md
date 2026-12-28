@@ -25,11 +25,11 @@ On this PC start, install and close no program of the developer, also not Docker
 4. A service that the examples do not need is switched off, not searched for. A server with an image of its own is a `service` with `build` and `files`. Files go into a container with `copy`, never with a mount.
 5. Beside it lies `signin.mjs`, the sign-in of each role through the real page. None yet: write it while the app starts, from the code of the sign-in page. Throwaway accounts only.
 6. `<remote> app wait` waits until all answer and signs in with every role: only then the app runs. With `<role> <path> "<words that only this page shows>"`, one after the other for all changed pages, it opens each page in its role and gives its link; the role `-` is a visitor. When it does not work, it says what the page showed and which requests failed. It also prints the line that imports the browser. The browser reaches only this PC. When it says that it blocked an address, the app still points there: correct the start file. Report its `Open:` lines, or its `No link` line with the reason, the accounts and the commit. Never report another address as a link.
-7. As soon as the examples are there, make the data of all of them, with requests or `app fill`, while the developer still reads the plan.
+7. As soon as the examples are there, make the data of all of them, with `app fill`, while the developer still reads the plan. A new commit empties the database, and only that data comes back: what only a request can make goes into one script, which you run again after each `app wait`.
 
 ## Try
 
-When the writer says that the code is committed, run `<remote> app wait`: it brings the commit into the running app, so never start it again. Try the main example first. When the app does something else than the plan says, stop there and answer at once: the example, what you saw, and what is not tried yet. The writer sends you on. After a fix, try only the examples you are told.
+When the writer says that the code is committed, run `<remote> app wait`: it brings the commit into the running app, so never start it again. Do this first, before you read or prepare anything: the check waits for it. Try the main example first. When the app does something else than the plan says, stop there and answer at once: the example, what you saw, and what is not tried yet. The writer sends you on. After a fix, try only the examples you are told.
 
 Try what a request proves with a request. Only an example that lives on a page needs real clicks, as the right role, to the end of the flow. The browser is ready, so write only the clicks:
 
