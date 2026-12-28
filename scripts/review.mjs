@@ -461,7 +461,7 @@ function lacksOf(text) {
   need(
     1,
     moments.pop()?.includes('✔') && moments.some((row) => row.includes('✘')),
-    'the small example: a row for each moment, `✘` before what is wrong, and last the row after the solution with `✔`',
+    'the small example: a row for each moment, `✘` before what is wrong, `✔` in the last row',
   );
   need(1, some(1, /^\W{0,3}✘.*\p{L}{2}/u), 'the cause: a line that begins with ✘');
   const way = parts[1],
@@ -474,19 +474,17 @@ function lacksOf(text) {
   need(
     2,
     !bare.length,
-    `at stop ${bare.map((i) => parseInt(way[i])).join(', ')} its **name** with what it does, or below it \`<file>:<line>\` and a block of code. Only the last stop may have no code`,
+    `at stop ${bare.map((i) => parseInt(way[i])).join(', ')} its **name** with what it does, or below it \`<file>:<line>\` and a block of code`,
   );
   need(
     2,
     stops.length > 1 && stops.length < 8 && stops.filter((i) => /^\S+\s+✘/u.test(way[i])).length === 1,
-    'its form: 2 to 7 numbered stops, and `✘` at exactly one, where it goes wrong',
+    'its form: 2 to 7 numbered stops, and `✘` at exactly one',
   );
   const shown = [1, 2].flatMap((i) => codeIn(parts[i])),
     silent = shown.flatMap(({ code }) => code).filter((line) => !explained(line, arabic).why);
   if (silent.length)
-    faults.push(
-      `${silent.length} line(s) of code end without an explanation, a comment in the language of the page. First: ${silent[0].trim()}`,
-    );
+    faults.push(`${silent.length} line(s) of code end without an explanation in the language of the page. First: ${silent[0].trim()}`);
   faults.push(...shown.flatMap((it) => invented(it, arabic)));
   const answers = rowsOf(3)
     .filter((cells) => cells.length === 2 && isFull(cells))
@@ -495,7 +493,7 @@ function lacksOf(text) {
   need(
     3,
     codeIn(parts[2]).some(({ name, code }) => name && code.some((line) => /^\s*[+-]\s/.test(line))),
-    'the change: `<file>:<line>`, and a block with + before each new line and - before each that goes',
+    'the change: `<file>:<line>`, and a block with + before each new line',
   );
   need(
     3,
@@ -509,11 +507,7 @@ function lacksOf(text) {
       gone = [...'★✔✘§'].filter((sign) => !own.some((line) => new RegExp(`^\\W{0,5}${sign}.*[\\p{L}\\p{N}]`, 'u').test(line)));
     need(4, !gone.length, `below "${parts[3][from].slice(4, 60)}" the line ${gone.join(', ')}`);
   }
-  need(
-    5,
-    rowsOf(5).length > 2 && some(5, /`[^`]+\.\w+`/),
-    'the way to do it by hand: | Open | `<file>` |, | Write | ... |, | You should see | ... |',
-  );
+  need(5, rowsOf(5).length > 2 && some(5, /`[^`]+\.\w+`/), 'the way to do it by hand: three rows or more, one with the `<file>`');
   need(6, parts[5].filter((line) => /^\d+[.)]\s+\S/.test(line)).length === 3, 'its form: three numbered lines');
   const codes = unreadable(parts[6].join('\n'));
   return codes.length ? [...faults, codes.join(', ') + READABLE] : faults;

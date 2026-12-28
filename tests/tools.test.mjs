@@ -209,14 +209,14 @@ The reader extends a loan on day 11, and the page lets it through.
 
 | Day 11 | The page | Saved |
 |---|---|---|
-| A press on Extend | ✘ new date (too late) | A · ✘ B |
+| Extend | ✘ \`new\` (too late) | A · ✘ B |
 | After it | ✔ refused | A |
 
 ✘ The server compares with the wrong day.
 
 ## 2. The way of the request in the code
 1. **The page** sends day 11.
-${codeOf('it sends it')}2. ✘ **The service** compares 11 with 12.
+${codeOf('it asks')}2. ✘ **The service** compares 11 with 12.
 
 ${codeOf('the days meet')}3. **The database** keeps a new date.
 
@@ -231,7 +231,7 @@ The service compares with the right day.
 | | |
 |---|---|
 | Why here? | The rule stands in one place |
-| Its price | none |
+| Price | none |
 | What stays | the text |
 
 ## 4. Your decision
@@ -245,7 +245,7 @@ The service compares with the right day.
 | Open | \`a.js\` |
 |---|---|
 | Write | \`day > 10\` |
-| You should see | a refusal |
+| See | a refusal |
 
 ## 6. What to remember
 1. One rule.
@@ -363,8 +363,8 @@ test('an Arabic page goes from right to left, and its code, JSON and numbers sta
     '<pre dir="ltr">// <bdi>الطلب كما يصل</bdi>\n{ &#34;names&#34;: [&#34;<bdi>علي</bdi>&#34;, &#34;<bdi>سعد</bdi>&#34;] }</pre>']) assert.ok(html.includes(part), part + '\n' + html);
 });
 test('review plan names all that the form lacks, and code that is not there', async () => {
-  const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // late'],
-    ['| Its price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['| Write |', '| '], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
+  const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
+    ['| Price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['| Write |', '| '], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
   const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN), dir = newRepo(), out = await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2);
   for (const part of ['1 lacks the link', '1 lacks the row | Side', '1 lacks the small example', '1 lacks the cause', '2 lacks at stop 1 its **name**', '2 lacks its form', '1 line(s) of code end without an explanation', 'a.js:1 does not have this code, copy it as it is: two', 'is: six',
     '3 lacks the table of answers', '4 lacks below "Q1 Is day 10 still allowed?" the line ✔, §', '6 lacks its form']) assert.ok(out.includes(part), part + '\n' + out);
@@ -397,15 +397,15 @@ test('a Latin word, a date or a sign turns nothing around it in an Arabic line',
   const text = [...lines, '| أ | ب |\n|---|---|\n| x | QA-02 في 2 |', '## 5. طبّقها'].join('\n\n').replace(/[{}]/g, ''), page = (await keptPage('# التأخر\n' + PLAN_AR.replace('## 5. طبّقها', text))).replace(/<bdi dir="ltr">(.*?)<\/bdi>/g, '{$1}');
   for (const part of [...lines.slice(0, 3), 'من <strong>{Release 5}</strong> في <a href="https://x.com">{A B}</a>', '{API (v2)}', '<td>{QA-02} في 2</td>']) assert.ok(page.includes(part), part + '\n' + page);
 });
-test('the page shows six parts in their colors, each explanation beside its line, and folds what Sanad checks', async () => {
+test('the page: six parts, each explanation by its line', async () => {
   const [en, ar] = await Promise.all([keptPage('# Late\n' + PLAN), keptPage('# التأخر\n' + PLAN_AR)]), [open, ...folded] = en.split('<details'); assert.equal(folded.length, 1);
-  for (const part of ['<section class="p1"><h2 dir="ltr">1. The problem</h2><p class="lead" dir="ltr">The reader', '<td><b class="bad" dir="ltr">new date</b><i>(too late)</i></td><td><b dir="ltr">A</b><b class="bad" dir="ltr">B</b></td>', '<td><b class="good" dir="ltr">refused</b></td>', '<strong>The cause:</strong> The server',
-    '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div><span dir="ltr">the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr">if (day',
+  for (const part of ['<section class="p1"><h2 dir="ltr">1. The problem</h2><p class="lead" dir="ltr">', '<td><b class="bad"><code>new</code></b><i>(too late)</i></td><td><b dir="ltr">A</b><b class="bad" dir="ltr">B</b></td>', '<td><b class="good" dir="ltr">refused</b></td>', '<strong>The cause:</strong> The server',
+    '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div><span dir="ltr">the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr"><i class="k">if</i> <i class="b0">(</i>day &#62; <i class="n">10</i><i class="b0">)</i> <i class="b0">{</i></code>',
     '<section class="ask"><h2 dir="ltr">4.', '<strong>My advice:</strong> Yes', '<strong>If yes:</strong> The', '<strong>If no:</strong> The', '<strong>Where it is said:</strong> nothing', 'class="p6"']) assert.ok(open.includes(part), part + '\n' + open);
   assert.doesNotMatch(open, /[★✔§✘]/); assert.ok(folded[0].startsWith(' class="check"><summary><h2 dir="ltr">What Sanad checks</h2><span>Examples: 2. You can skip this.</span></summary>'), folded[0]); assert.ok(folded[0].includes('<tr class="try "><td>E1</td>'), folded[0]);
-  const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** هذا قول المهمة.\n- ✔ موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. ', asked = await keptPage('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('\n## 5. ', q));
-  for (const part of ['<strong>السبب:</strong>', '<strong>رأيي:</strong> نعم هذا قول المهمة', 'إذا نعم:<', 'إذا لا:<', '<code>docs/rules.md:4</code>', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>', '<span>التجارب: 2. تقدر تتخطاها.</span>']) assert.ok(asked.includes(part), part + '\n' + asked);
-  assert.ok(ar.includes('<span dir="rtl">يوم 11 بعد يوم 10، فهو متأخر</span><code dir="ltr">if (day &#62; 10) {</code>'), ar);
+  const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** قول المهمة.\n✔ إن قلت نعم: موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. ', asked = await keptPage('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('\n## 5. ', q));
+  for (const part of ['<strong>السبب:</strong>', '<strong>رأيي:</strong> نعم قول المهمة', '<li class="yes" dir="rtl"><strong>إذا نعم:</strong> موعد', 'إذا لا:<', '<code>docs/rules.md:4</code>', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>', '<span>التجارب: 2. تقدر تتخطاها.</span>']) assert.ok(asked.includes(part), part + '\n' + asked);
+  assert.ok(ar.includes('<span dir="rtl">يوم 11 بعد يوم 10، فهو متأخر</span><code dir="ltr"><i'), ar);
   assert.match(en, /<\/h1><p>.*TICKET-7<\/a><\/bdi><\/p><p dir="ltr"><b class="side back">Back-end<\/b> the rule\. The page stays<\/p><section/); assert.match(ar, /<\/h1><p dir="rtl"><b class="side front"><bdi>فرونت اند<\/bdi><\/b><b class="side back"><bdi>باك اند<\/bdi><\/b> الصفحة والقاعدة<\/p><section/);
   assert.doesNotMatch(en + ar, /<script|onclick/);
 });

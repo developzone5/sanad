@@ -63,6 +63,20 @@ function words(text, right = false) {
   }
   return html + esc(text.slice(at));
 }
+const TOKEN =
+  /("[^"]*"|'[^']*'|`[^`]*`)|(?<!\w)(\d[\w.]*)|\b(async|await|case|class|const|def|else|export|false|for|foreach|from|function|if|import|in|is|let|new|not|null|or|and|private|public|return|SELECT|FROM|WHERE|static|string|int|this|throw|true|try|using|var|void|where|while)\b|([\w$]+)(?=(?:<[\w, ]+>)?\()|([([{])|([)\]}])|[\w$]+|\s+|[^]/g;
+/** Lines of code in colors, one for each pair of brackets. */
+function colored(lines) {
+  let deep = 0;
+  return lines.map((line) =>
+    line.replace(TOKEN, (all, text, number, word, call, open, close) => {
+      if (close) deep = Math.max(0, deep - 1);
+      const kind = text ? 't' : number ? 'n' : word ? 'k' : call ? 'c' : open || close ? 'b' + (deep % 3) : '';
+      if (open) deep++;
+      return kind ? `<i class="${kind}">${words(all)}</i>` : words(all);
+    }),
+  );
+}
 /** The way a text goes, as most of its words do. '' when none wins: as the page. Code and brackets, the place of a translation, do not count. */
 function wayOf(text) {
   const own = text.replace(/`[^`]*`|\([^()]*\)/g, ''),
@@ -150,7 +164,7 @@ export function pageOf(markdown, ...folders) {
     if (!label) return tag(name, text, inline(text) + more);
     if (!part && name === 'li') return tag(name, rest, inline(rest) + more).replace('<li', `<li class="${KIND[sign]}"`); // its list has the label
     const own = rest.split('**').length % 2 ? rest : rest.replace('**', ''), // the sign stood inside bold words
-      said = own.startsWith(label) ? own.slice(label.length).trim() : own,
+      said = own.replace(/^(?:إذا|إن|If) [^:.]{2,12}:\s*/, ''),
       all = label + ' ' + said;
     return tag(name, all, `<strong>${label}</strong> ${inline(said, false, goesRight(all))}${more}`).replace(
       /^<\w+/,
@@ -159,7 +173,7 @@ export function pageOf(markdown, ...folders) {
   }
   const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
-    colored = (kind) => (kind ? ` class="${kind}"` : '');
+    classed = (kind) => (kind ? ` class="${kind}"` : '');
   /** The words that the form fixes in English, in Arabic on an Arabic page. Code, addresses and file names stay. */
   function inArabic(lines) {
     let inCode = false;
@@ -175,14 +189,15 @@ export function pageOf(markdown, ...folders) {
   const tiles = (cell) =>
     cell.split('·').map((it) => {
       const [, sign, text, note] = /^\s*([✘✔]?)\uFE0F?\s*(.*?)\s*(\([^()]*\))?\s*$/u.exec(it);
-      return (text && tag('b', text, inline(text)).replace('<b', `<b${colored(GOOD[sign])}`)) + (note ? tag('i', note, inline(note)) : '');
+      return (text && tag('b', text, inline(text)).replace('<b', `<b${classed(GOOD[sign])}`)) + (note ? tag('i', note, inline(note)) : '');
     });
   /** What Sanad saw when it tried an example, `| E1 | ✔ what was seen |`: it goes to the row of the example. */
   const seen = new Map();
   function row(line, name, part) {
     const [first, ...more] = cellsOf(line).map((cell) => cell.replaceAll('\\|', '|')),
       cell = (text, also = '') => tag(name, text, inline(text, true) + also);
-    if (part === 1 && name === 'td') return `<tr>${cell(first)}${more.map((it) => `<td>${tiles(it).join('')}</td>`).join('')}</tr>`;
+    if (part === 1 && name === 'td')
+      return `<tr>${cell(first.replace(/^[✘✔]\uFE0F?\s*/u, ''))}${more.map((it) => `<td>${tiles(it).join('')}</td>`).join('')}</tr>`;
     if (part < 7 || !/^E\d+$/.test(first)) return `<tr>${[first, ...more].map((it) => cell(it)).join('')}</tr>`;
     const [sign, text] = seen.get(first) ?? [],
       last = more.pop() ?? '';
@@ -200,7 +215,7 @@ export function pageOf(markdown, ...folders) {
     while (lines.length) {
       const line = lines.shift(),
         [, marks, title] = /^(#{1,6})\s+(.*)$/.exec(line) ?? [],
-        [, space, number, text] = LIST.exec(!part && /^[✔✘]/u.test(line) ? '- ' + line : line) ?? [];
+        [, space, number, text] = LIST.exec((part ? part === 4 : /^[✔✘]/u.test(line)) && /^[★✔✘§]/u.test(line) ? '- ' + line : line) ?? [];
       if (marks) html += tag('h' + marks.length, title, inline(title));
       else if (/^\s*```/.test(line)) {
         const code = take((l) => !/^\s*```/.test(l));
@@ -224,7 +239,7 @@ export function pageOf(markdown, ...folders) {
           ),
           [, bad, name, more] = (part === 2 && /^(?:(✘)\uFE0F?\s*)?\*\*(.+?)\*\*\s*(.*)$/u.exec(text)) || [],
           item = name
-            ? `<li${colored(GOOD[bad])}>${tag('h3', name, inline(name))}${tag('p', more, inline(more))}${below}</li>`
+            ? `<li${classed(GOOD[bad])}>${tag('h3', name, inline(name))}${tag('p', more, inline(more))}${below}</li>`
             : lined('li', text, part, below),
           kind = part || inside ? '' : /^<li class="(yes|no)"/.exec(item)?.[1], // what is closed and what is left: a list of its own, with its name
           list = `<ul class="${kind}"><strong>${says[0]?.[kind === 'yes' ? '✔' : '✘']}</strong>`;
@@ -239,14 +254,13 @@ export function pageOf(markdown, ...folders) {
     }
     return html.replace(/<\/(ol|ul)><\1( start="\d+")?>/g, ''); // each item made a list of its own
   }
-  /** Lines of code, and beside each what it does. In the solution a line begins with + when it is new, and with - when it goes. */
+  /** Lines of code, and beside each what it does. */
   function withWhy(code, part) {
     const signs = code.map((line) => (part === 3 && /^[+-](?![+-])/.exec(line)?.[0]) || '');
-    return flush(code.map((line, i) => (signs[i] ? ' ' + line.slice(1) : line)))
-      .map((line, i) => {
-        const { code: own, why } = explained(line, arabic);
-        return `<div${colored(GOOD[signs[i]])}>${tag('span', why, inline(why))}<code dir="ltr">${words(own) || ' '}</code></div>`;
-      })
+    const told = flush(code.map((line, i) => (signs[i] ? ' ' + line.slice(1) : line))).map((line) => explained(line, arabic)),
+      shown = colored(told.map((it) => it.code));
+    return told
+      .map(({ why }, i) => `<div${classed(GOOD[signs[i]])}>${tag('span', why, inline(why))}<code dir="ltr">${shown[i] || ' '}</code></div>`)
       .join('');
   }
   /** The part of a line that its other side does not have, marked. */
@@ -343,13 +357,13 @@ export function pageOf(markdown, ...folders) {
       html += part && part < 7 ? `<section class="${part === 4 ? 'ask' : 'p' + part}">${body}</section>` : body;
       if (own === parts[0]) html += sides.join('');
     }
-    // What Sanad checks, in one line: how much it is, and later how many examples passed. One that did not keeps it open.
+    // What Sanad checks, in one line. An example that did not pass keeps it open.
     const [, checks = ''] = html.split('<!-- sum -->'),
       sizes = [...checks.matchAll(/<h3[^>]*>(.*?)<\/h3><table>(.*?)<\/table>/g)].map(
         ([, name, rows]) => `${name}: ${rows.split(/<tr[^>]*><td/).length - 1}`,
       ),
       passed = [...seen.values()].filter(([sign]) => sign === '✔').length,
-      sum = seen.size ? `${says.passed ?? '✓'} ${passed}/${seen.size}` : `${sizes.join(' · ')}. ${says.skip ?? ''}`;
+      sum = seen.size ? `${says.passed ?? '✓'} ${passed}/${seen.size}` : `${sizes.slice(0, 3).join(' · ')}. ${says.skip ?? ''}`;
     if (passed < seen.size) html = html.replace('class="check"', '$& open');
     return html.replace('<!-- sum -->', () => `<span>${sum}</span>`) + (open ? '</details>' : '');
   }
