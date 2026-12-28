@@ -223,7 +223,7 @@ function node(plan, dir, files) {
 function dotnet(plan, _, files) {
   const { top, has, read, tracked } = plan,
     projects = tracked.filter((f) => /\.(?:cs|fs)proj$/.test(f)),
-    hasTests = (f) => f.endsWith('.cs') && /\[(?:\w+\.)?(?:Fact|Theory|Test|TestCase|TestMethod|DataTestMethod)\b/.test(read(f));
+    hasTests = (f) => f.endsWith('.cs') && /\[(?:\w+\.)?\w*(?:Fact|Theory|Test|TestCase|TestMethod)\b/.test(read(f));
   const home = (f) => projects.filter((x) => f.startsWith(dirOf(x)) || dirOf(x) === './').sort((a, b) => b.length - a.length)[0];
   const refs = new Map(
     projects.map((x) => [
@@ -351,7 +351,7 @@ function usesDatabase({ tracked, read, tests }) {
     names = any(fixtures.flatMap((f) => [...declared(read(f)), stem(f)]));
   return tests.some((f) => REAL_DB.test(read(f)) || names.test(read(f)));
 }
-/** The first of these files whose code changed, not only its texts and comments. One git for all of them. */
+/** The first of these files whose code changed, not only its texts and comments. */
 function logicChanged(top, sha, files) {
   if (!files.length) return undefined;
   const parts = git(top, [
@@ -393,7 +393,7 @@ function failure(j, old = []) {
 }
 
 const SETTING = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
-/** Each skipped test with the setting that it needs: named in its reason, else read by its file or by what that file uses, and not set. */
+/** Each skipped test with the setting that it lacks: named in its reason, else read by its file or by what that uses. */
 function skippedLines(skipped, { tracked, read, tests }) {
   const reads = (f) => (read(f).match(new RegExp(lib.READS, 'g')) ?? []).map((r) => r.match(/\w+$/)[0]),
     helpers = tracked.filter((f) => isCode(f) && /test|spec|fixture/i.test(f) && !tests.includes(f) && reads(f).length);
@@ -411,16 +411,15 @@ function skippedLines(skipped, { tracked, read, tests }) {
   };
   const lines = skipped.slice(0, 10).map((name) => {
     const settings = [...new Set(needs(name))].join(', ');
-    return `    ${name.slice(0, 200)}${settings ? `\n        needs ${settings}` : ''}`;
+    return `    ${name.slice(0, 200)}${settings ? `\n        needs ${settings}. A throwaway one goes into the start file: tests({ NAME: value })` : ''}`;
   });
   return [...lines, ...(skipped.length > 10 ? [`    and ${skipped.length - 10} more`] : [])].join('\n');
 }
 
 const LOST = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|time[d ]*-?out|connection|connect to/i;
 /**
- * Which of the failed tests fail in the same way on the commit that the branch began on. It runs their files there, in a copy that
- * has the `ignored` files too: those that git ignores and that a test may read. The copy lies on the same PC and goes at the end.
- * Gives the names of these tests for each job that has any. A lost connection excuses nothing: it says nothing about the code.
+ * The names of the failed tests, for each job, that fail in the same way on the commit that the branch began on. They run there in a
+ * copy that also has what git ignores. A lost connection excuses nothing: it says nothing about the code.
  */
 async function redBefore(top, sha, jobs, ignored) {
   const same = (one) => one.why.replace(/\(?\d+(?:\.\d+)? ?m?s\)?|0x[0-9a-f]+|[0-9a-f]{8}-[0-9a-f-]{27}|(?:\w:)?[\\/]\S+/gi, ''),
@@ -431,12 +430,10 @@ async function redBefore(top, sha, jobs, ignored) {
     there = new Set(git(top, ['ls-tree', '-r', '--name-only', '-z', sha]).split('\0')),
     files = [...new Set(open.flatMap((j) => j.files))].filter((f) => there.has(f));
   if (!files.length) return new Map();
-  const copy = copyOf(top, sha);
+  const folders = ignored.filter((f) => f.endsWith('/')),
+    copy = copyOf(top, sha, folders);
   try {
-    for (const f of ignored.filter((f) => !fs.existsSync(path.join(copy.dir, f)))) {
-      fs.mkdirSync(path.dirname(path.join(copy.dir, f)), { recursive: true });
-      fs.copyFileSync(path.join(top, f), path.join(copy.dir, f));
-    }
+    for (const f of ignored) if (!f.endsWith('/') && !isBig(top, f)) fs.cpSync(path.join(top, f), path.join(copy.dir, f), { force: false });
     const lanes = planFor(copy.dir, files, { alone: true, parts: own.partsOf(top) }).lanes.filter((lane) =>
         lane.some((j) => j.kind === 'test'),
       ),
@@ -452,16 +449,27 @@ async function redBefore(top, sha, jobs, ignored) {
     copy.end();
   }
 }
-/** What git ignores, without what a tool makes again. */
+/** What git ignores and a tool makes again. */
 const AGAIN =
-  /(?:^|\/)(?:node_modules|venv|dist|build|bin|obj|out|target|coverage|logs?|tmp|TestResults|test-results|htmlcov|playwright-report|[\w.-]+\.egg-info|__pycache__|\.(?!env)[\w-]+)\/$|\.(?:log|tsbuildinfo|pyc|user|suo)$|(?:^|\/)(?:\.DS_Store|Thumbs\.db|\.eslintcache|next-env\.d\.ts)$/;
+  /(?:^|\/)(?:node_modules|venv|dist|build|bin|obj|out|target|coverage|logs?|tmp|TestResults|test-results|htmlcov|playwright-report|[\w.-]+\.egg-info|__pycache__|\.(?!env)[\w-]+)\/$|\.(?:log|tsbuildinfo|pyc|user|suo)$|(?:^|\/)(?:\.DS_Store|Thumbs\.db|\.eslintcache|next-env\.d\.ts)$/i;
 const onlyHere = (top) => lib.linesOf(top, ['ls-files', '-o', '-i', '--exclude-standard', '--directory']).filter((f) => !AGAIN.test(f));
-/** Can it be copied for one more run? A folder may hold anything. */
-const isSmall = (top, f) => !f.endsWith('/') && lib.attempt(() => fs.statSync(path.join(top, f)).size, Infinity) < 5_000_000;
+const isBig = (top, f) => lib.attempt(() => fs.statSync(path.join(top, f)).size, Infinity) > 5_000_000;
+/** The files of the tests that failed. */
+const redFiles = ({ files = [], text }) =>
+  failuresOf(text).flatMap((it) => files.filter((f) => f.endsWith(it.file) || it.file.replaceAll('\\', '/').endsWith(f)));
+/** Does a test, or a file that it names, use this ignored thing: a big file, or a folder with code, maybe made from this change? */
+function unknownTo(tests, top, f) {
+  const code = () => lib.linesOf(top, ['ls-files', '-o', '-i', '--exclude-standard', '--', f]).some(isCode);
+  if (f.endsWith('/') ? !code() : !isBig(top, f)) return false;
+  const name = path.posix.basename(f),
+    users = lib.tryGit(top, ['grep', '-lwF', '-e', name]).split('\n').filter(isCode),
+    uses = any([name, ...users.map(stem)]);
+  return tests.some((t) => uses.test(lib.textOf(path.join(top, t))));
+}
 const testsIn = (done) => done.reduce((n, j) => n + (j.ran ?? 0), 0);
-/** The exit code. On the second PC, when something is missing there: the first PC tries it then. */
+/** The exit code. Something is missing on the second PC: the first one tries it then. */
 const exitOf = (problems, done) => (!problems.length ? 0 : process.env.SANAD_THERE && done.some(cannotStart) ? lib.MISSING_THERE : 1);
-/** The files that differ from a commit or a tree, new ones too, without texts and pictures. */
+/** The files that differ from a commit or tree, new ones too, without texts and pictures. */
 export const changedSince = (top, rev) => [
   ...new Set(
     (git(top, ['diff', '--no-renames', '--name-only', '-z', rev]) + git(top, ['ls-files', '-o', '--exclude-standard', '-z']))
@@ -470,7 +478,7 @@ export const changedSince = (top, rev) => [
   ),
 ];
 
-/** Reads the project's own commands for one part, tries them once, there or here, and keeps them only when they ran. */
+/** Tries the project's own commands for one part once, there or here, and keeps them only when they ran. */
 async function keep(top, [folder, ...options]) {
   const part = { before: [], quick: [], compose: '' },
     where = lib.inRepo(top, folder),
@@ -494,7 +502,7 @@ async function keep(top, [folder, ...options]) {
   if (code === 0) console.log(`Kept for ${dir || 'the whole project'}. Every later task uses them.`);
   return code;
 }
-/** Runs the commands of one part once: on the tests of the change, else on a test file from the folder that holds most of them. */
+/** Runs the commands of one part once: on the tests of the change, else on a test file from the fullest folder. */
 async function tryOut(top, dir) {
   const part = readJson(own.keptFile(top))[dir],
     changed = changedSince(top, lib.baseOf(top).sha).filter((f) => f.startsWith(dir)),
@@ -585,7 +593,7 @@ async function main(args) {
   const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports),
     red = done.filter((j) => j.code !== 0),
     ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
-    lacks = ignored.filter((f) => !isSmall(top, f)),
+    lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
     old = red.length && !lacks.length && !red.some(cannotStart) ? await redBefore(top, base.sha, red, ignored) : new Map(),
     failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
     tests = done.filter((j) => j.kind === 'test');
@@ -594,9 +602,7 @@ async function main(args) {
     problems = [...plan.missing, ...failed.map((j) => failure(j, old.get(j)))],
     notes = [];
   if (lacks.length)
-    notes.push(
-      `Whether a red test was red before this change too, nobody can say: git ignores ${few(lacks)}, so a copy of ${base.sha.slice(0, 8)} lacks it`,
-    );
+    notes.push(`Whether a red test was red before this change too, nobody can say: it uses ${few(lacks)}, which git ignores`);
   if (old.size) {
     const names = [...old.values()].flat();
     notes.push(

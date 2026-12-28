@@ -73,7 +73,7 @@ async function stopped(e) {
   process.exit(1);
 }
 
-/** Opens an address and says why a person sees nothing there, or ''. An error, bare data and an empty page are nothing. */
+/** Opens an address and says why a person sees nothing there, or '': an error, bare data, an empty page. */
 async function emptyWhy(address, docs) {
   const { username, password } = docs ?? {};
   await open('', username ? { httpCredentials: { username, password } } : {});
@@ -90,7 +90,7 @@ async function emptyWhy(address, docs) {
   return failed || 'it shows nothing that a person can read';
 }
 
-/** Signs in as this role, or opens a page for a visitor. A refusal is tried again for a minute: the app may still make its accounts. */
+/** Signs in as this role, or opens a page for a visitor. Refused: again for a minute, the app may still make its accounts. */
 async function enter(role) {
   for (const until = Date.now() + 60_000; ; await lib.sleep(2000)) {
     try {
@@ -117,7 +117,7 @@ async function settled() {
   }
   return text;
 }
-/** Why this is not the page that the developer should see, or ''. `others`: what other pages say to this role. */
+/** Why this is not the page that the developer should see, or ''. `others`: other pages of this role. */
 async function wrongPage({ path: at, shows }, others) {
   const answer = await page.goto(at),
     status = answer?.status() ?? 200, // none: only the part behind # is another one

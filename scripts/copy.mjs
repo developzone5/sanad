@@ -6,7 +6,7 @@ import path from 'node:path';
 import { git } from './lib.mjs';
 
 /** Makes the copy. Gives its folder `dir`, a folder beside it for the outputs, and how to take both away. */
-export function copyOf(top, commit = 'HEAD') {
+export function copyOf(top, commit = 'HEAD', more = []) {
   const place = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'sanad-copy-')),
     dir = path.join(place, 'copy'),
     links = [];
@@ -18,13 +18,14 @@ export function copyOf(top, commit = 'HEAD') {
   };
   git(top, ['worktree', 'add', '-q', '--detach', dir, commit]);
   try {
-    // The packages are borrowed, not copied.
+    // The packages and `more` folders are borrowed, not copied.
     const files = git(dir, ['ls-files', '-z']).split('\0'),
       homes = files.filter((f) => /(?:^|\/)(?:package\.json|pyproject\.toml|requirements\.txt)$/.test(f)).map((f) => path.dirname(f));
-    for (const packages of homes.flatMap((home) => ['node_modules', '.venv', 'venv'].map((name) => path.join(home, name)))) {
-      const link = path.join(dir, packages),
-        real = path.join(top, packages);
+    for (const folder of homes.flatMap((home) => ['node_modules', '.venv', 'venv'].map((name) => path.join(home, name))).concat(more)) {
+      const link = path.resolve(dir, folder),
+        real = path.resolve(top, folder);
       if (!fs.existsSync(real) || fs.existsSync(link)) continue;
+      fs.mkdirSync(path.dirname(link), { recursive: true });
       fs.symlinkSync(real, link, 'junction');
       links.push(link);
     }

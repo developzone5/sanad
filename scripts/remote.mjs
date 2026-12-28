@@ -49,13 +49,13 @@ function ssh(to, command, { input, job, answer, options = [], signal, show, unti
   line.stdin.on('error', () => {});
   if (job) line.stdin.write(JSON.stringify(job) + '\n');
   else line.stdin.end(input);
-  // A line that broke looks open from there. So this PC says again and again that it is still here.
+  // A line that broke looks open from there. So this PC says often that it is still here.
   const beat = job && setInterval(() => line.stdin.writable && line.stdin.write('\n'), BEAT);
   until?.(() => line.stdin.end());
   return new Promise((done) => line.on('error', () => done('')).on('close', () => done(said))).finally(() => clearInterval(beat));
 }
 const answerOf = (said) => (said.includes(MARK) ? JSON.parse(said.split(MARK).at(-1).split('\n')[0]) : null);
-/** Shows at once what a job says there: why it waits, all that a command prints, and each answer of a prove. */
+/** Shows at once what a job says there: why it waits, what a command prints, each answer of a prove. */
 function showing(kind) {
   let rest = '',
     begun = false;
@@ -85,7 +85,7 @@ async function moveIn({ project, owner, version, tools }, mark) {
     home = `${require('os').homedir().replace(/\\/g, '/')}/sanad-2/${project}`,
     place = `${home}/tools/${version}`,
     answer = { home, tool: place + '/remote.mjs' };
-  // Fills a folder aside and then gives it its name: two runs that begin together never see half a folder, and one of them wins.
+  // Fills a folder aside and then gives it its name: two runs that begin together never see half a folder.
   const once = async (target, fill) => {
     if (fs.existsSync(target)) return;
     const own = target + '-' + process.pid;
@@ -137,7 +137,7 @@ async function reach(top) {
   return { ...to, ...place };
 }
 
-/** Which PC takes this job. Only a check or a prove may stay here, and only when there is clear room. */
+/** Which PC takes this job. Only a check or a prove may stay here, with clear room. */
 async function choose(top, room, fits) {
   const told = JSON.parse(process.env.SANAD_ROOM ?? '{}'), // the tests invent the numbers
     there = told.there ?? room,
@@ -280,7 +280,7 @@ async function there() {
       lib.attempt(() => fs.rmdirSync(lock));
     }
   };
-  /** What app.mjs says about the app in this folder, or null. Asked again and again, so it starts no git. */
+  /** What app.mjs says about the app in this folder, or null. Asked often, so it starts no git. */
   const appIn = (folder) => lib.attempt(() => lib.running(path.join(lib.stateDir(folder), `app-${path.basename(folder)}.json`)), null),
     isApp = (r) => r.app || (r.kind === 'run' && !!r.code && !!appIn(r.code)),
     mine = () => others().filter((r) => r.owner === owner),
@@ -288,7 +288,7 @@ async function there() {
     headOf = (folder) => lib.textOf(folder + '/.git/HEAD').trim(), // no branch is ever checked out here
     /** It runs, with its accounts and its data, on the code that lies in its folder now. */
     isReady = (r) => !r.first && !!headOf(r.code) && appIn(r.code)?.commit === headOf(r.code);
-  /** The work folder for this job. None: it waits, because this task is at work on another commit in all that others leave. */
+  /** The work folder for this job. None: it waits, because this task uses all that others leave for another commit. */
   const folderFor = (jobs) => {
     const mine = jobs.filter((r) => r.owner === owner),
       without = (some) => places.filter((place) => !some.some((r) => r.code === place)),
@@ -437,7 +437,7 @@ async function appIsUp(commit) {
 const PYTHON = /^(?:python3?|py|uv|poetry|uvicorn|gunicorn|celery|flask|alembic|pytest) |^\S*\.venv\b/,
   NODE = /^(?:node|npm|npx|pnpm|yarn|bun) /,
   LITERAL = /`(?:\\[^]|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-/** What a command or a start file needs, from its own words alone. What stands behind the word docker runs in a container. */
+/** What a command or a start file needs, from its own words. What stands behind docker runs in a container. */
 export function needsOf(command, start = '', folder = '') {
   // The name of a service, and what it builds and runs, say nothing about this PC.
   const inside = (call) => call.replace(/^service\([^,)]*/, '').replace(/\b(?:build|run):\s*(["'`])[^]*?\1/g, ''),
@@ -458,7 +458,7 @@ export function needsOf(command, start = '', folder = '') {
   };
 }
 
-/** What a check or a prove needs, from the files that it looks at. A part that the project tests in containers needs only Docker. */
+/** What a check or a prove needs, from its files. A part that the project tests in containers needs only Docker. */
 function needsOfFiles(code, parts, touched, args) {
   const mine = touched.concat(args).filter((f) => !own.onlyDocker(parts[own.partOf(parts, f)])),
     under = (dir, type) => mine.some((f) => type.test(f) && (dir === '.' || f.startsWith(dir + '/'))),
@@ -567,7 +567,7 @@ async function pythonPackages(code, blobs, needed) {
   }
 }
 
-/** Gives a way to end the app when the session that started it is gone. Claude Code names its own process. */
+/** Ends the app when the session that started it is gone. Claude Code names its own process. */
 function untilSessionEnds(more) {
   const session = Number(process.env.CLAUDE_PID);
   return (stop) => {
@@ -581,7 +581,7 @@ function untilSessionEnds(more) {
   };
 }
 
-/** `app fill`: the service (or '' for the only one), the file, and whether every task of the project needs it. */
+/** `app fill`: the service ('' for the only one), the file, and whether every task needs it. */
 function fillOf(args, top) {
   const always = args.includes('--always'),
     words = args.filter((a) => !/^--(?:always|instead)$/.test(a)),

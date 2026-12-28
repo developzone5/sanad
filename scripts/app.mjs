@@ -37,7 +37,7 @@ async function answers(what, still = () => true) {
   throw new Error('no answer from ' + what);
 }
 
-/** Puts files into a container: { path there: text }. Docker gets them from us, because it may not be able to read a folder of ours. */
+/** Puts files into a container: { path there: text }. Docker gets them from us: it may not be able to read our folders. */
 async function copyInto(id, copy) {
   const from = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-copy-')),
     names = Object.keys(copy).map((name) => name.replace(/^\/+/, ''));
@@ -50,7 +50,7 @@ async function copyInto(id, copy) {
   return done;
 }
 
-/** By the image: the command in a container that reads data and stops at the first fault, and what makes all of it one step or none. */
+/** By the image: the command that reads data and stops at the first fault, and what makes all of it one step or none. */
 const MYSQL = ['SET autocommit=0;\n', '\nCOMMIT;\n']; // also what comes after a statement that saves by itself, such as TRUNCATE, is one step
 const CLIENTS = [
   [
@@ -69,7 +69,7 @@ const CLIENTS = [
     ['SET XACT_ABORT ON;\nBEGIN TRANSACTION;\nGO\n', '\nGO\nCOMMIT;\nGO\n'],
   ],
 ];
-/** What a file of data could use to leave its database: commands of the client, and SQL that opens another server. */
+/** What a file of data could use to leave its database: commands of the client, SQL that opens another server. */
 const LEAVES =
   /\\(?:!|\.[ \t]+\S|(?:c|connect|cd|e|edit|ef|ev|i|ir|include|include_relative|o|out|g|gx|gexec|copy|s|w|write|setenv|lo_import|lo_export)(?=[\s\\|(]|$))|^\s*(?:source|system|connect)\s|^\s*(?::(?:connect|r|setvar)\b|:?!!)|\b(?:dblink\w*|\w+_fdw|openrowset|opendatasource|sp_addlinkedserver|xp_cmdshell)\b|\bprogram\s+'|\bcreate\s+(?:server|subscription)\b|\bengine\s*=\s*federated\b/im;
 
@@ -77,7 +77,7 @@ const LEAVES =
 const RUNS = /\\[a-z]\w*[^\n`]*`[^\n`]*`?/i;
 /** Is this service the database of the tests? Their settings name its port. */
 const ofTests = (app, { ports }) => ports.some((p) => Object.values(app.tests).some((value) => new RegExp(`\\b${p}\\b`).test(value)));
-/** The service that data goes into: the named one, else the only one that takes data. And the names of all that do. */
+/** The service that data goes into: the named one, else the only one that can. And the names of all that can. */
 function goesInto(app, service) {
   const all = Object.entries(app.services),
     can = all.filter(([, it]) => it.client && !ofTests(app, it));
@@ -112,7 +112,7 @@ function put(app, { service, name, text }) {
 }
 /** Whose container it is: the process that ends it, and its PC, because several can use one Docker. */
 const markOf = (pid) => `${pid}@${HERE}`;
-/** Puts back the data that is kept, into all services or one. Data that no longer fits gives a line and stops nothing. */
+/** Puts back the data that is kept, into all services or one. What no longer fits gives a line and stops nothing. */
 function fillAgain(only) {
   for (const it of readJson(dataFile(top)) ?? []) {
     if (only && goesInto(app, it.service).to[0] !== only) continue;
@@ -181,9 +181,13 @@ async function program(name, how) {
   await begin();
 }
 
+/** Code that only tests run. No data: a start file may use that. */
+const TESTS = /(?:[._-](?:test|spec)|(?:^|\/)(?:test_[^/]*|(?:__tests__|[^/]+\.\w*Tests?)\/.*))\.(?:[cm]?[jt]sx?|cs|py|go|rb)$/;
 /** Starts again on this commit what it changed, and what does not run. */
 async function follow(commit) {
-  const files = git(top, ['diff', '--no-renames', '--name-only', app.commit, commit]).split('\n');
+  const files = git(top, ['diff', '--no-renames', '--name-only', app.commit, commit])
+    .split('\n')
+    .filter((f) => !TESTS.test(f));
   app.failed = '';
   for (const it of parts) {
     if (it.runs() && !files.some((f) => it.files?.test(f))) continue;

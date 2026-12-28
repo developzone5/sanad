@@ -83,7 +83,7 @@ const SECRET_KEY =
 const FILLED_LATER =
   /^(?:true|false|null|none|yes|no|\d{1,3}|<.*>|\$\{.*\}|\{\{.*\}\}|\$\(.*\)|\$\w+|%\w+%|#\{.*\}#?|__\w+__|([*x.-])\1*|change[-_ ]?(?:me|this|it)|placeholder|your[-_ ].*|.*(?:user[-_ ]?secrets?|environment variable|key ?vault).*)$/i;
 
-/** Added lines of a config file that give a real value to a password, secret or key, and logins in addresses of any file: file and key, never the value. */
+/** Added lines of a config file with a real password, secret or key, and logins in addresses of any file: file and key, never the value. */
 export function configSecrets({ added }) {
   const out = new Set();
   for (const [file, text] of added) {

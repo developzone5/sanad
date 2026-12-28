@@ -481,7 +481,8 @@ function lacksOf(text) {
     stops.length > 1 && stops.length < 8 && stops.filter((i) => /^\S+\s+✘/u.test(way[i])).length === 1,
     'its form: 2 to 7 numbered stops, and `✘` at exactly one',
   );
-  const shown = [1, 2].flatMap((i) => codeIn(parts[i])),
+  const shown = [1, 2, 4].flatMap((i) => codeIn(parts[i])),
+    changes = (n) => codeIn(parts[n - 1]).filter(({ name, code }) => name && code.some((line) => /^\s*[+-]\s/.test(line))).length,
     silent = shown.flatMap(({ code }) => code).filter((line) => !explained(line, arabic).why);
   if (silent.length)
     faults.push(`${silent.length} line(s) of code end without an explanation in the language of the page. First: ${silent[0].trim()}`);
@@ -500,11 +501,7 @@ function lacksOf(text) {
     .filter((cells) => cells.length === 2 && isFull(cells))
     .map(String);
   need(3, parts[2].some(isSentence), 'the solution in one plain sentence');
-  need(
-    3,
-    codeIn(parts[2]).some(({ name, code }) => name && code.some((line) => /^\s*[+-]\s/.test(line))),
-    'the change: `<file>:<line>`, and a block with + before each new line',
-  );
+  need(3, changes(3), 'the change: `<file>:<line>`, and a block with + before each new line');
   need(
     3,
     answers.length > 2 &&
@@ -520,7 +517,12 @@ function lacksOf(text) {
       gone = [...'★✔✘§'].filter((sign) => !own.some((line) => new RegExp(`^\\W{0,5}${sign}.*[\\p{L}\\p{N}]`, 'u').test(line)));
     need(4, !gone.length, `below "${parts[3][from].slice(4, 60)}" the line ${gone.join(', ')}`);
   }
-  need(5, rowsOf(5).length > 2 && some(5, /`[^`]+\.\w+`/), 'the way to do it by hand: three rows or more, one with the `<file>`');
+  const steps = [/^\d+[.)]\s+\*\*/, /^\s*✔.*\p{L}{2}/u].map((test) => parts[4].filter((line) => test.test(line)).length);
+  need(
+    5,
+    steps[0] && steps.every((n) => n === changes(5)),
+    'its form: numbered steps, each with **what to do**, a change as in part 3, and `✔` what appears',
+  );
   need(6, parts[5].filter((line) => /^\d+[.)]\s+\S/.test(line)).length === 3, 'its form: three numbered lines');
   const codes = unreadable(parts[6].join('\n'));
   return codes.length ? [...faults, codes.join(', ') + READABLE] : faults;
@@ -563,7 +565,7 @@ function read(from) {
   say('Kept. Answer with one line.');
 }
 
-/** What the branch changed, from git and in one call: its product files, each with its old and new lines, and those that need only a name. */
+/** What the branch changed, in one call of git: its product files with their old and new lines, and those that need only a name. */
 function codeOfBranch() {
   const from = git(top, ['merge-base', 'origin/' + lib.intoOf(top), 'HEAD']).trim(),
     diff = (...how) => git(top, ['diff', '-M', ...how, from, 'HEAD']),

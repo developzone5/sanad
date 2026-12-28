@@ -188,7 +188,7 @@ test('a release branch is never named as the base', async () => {
 test('what colleagues put on this branch belongs to it, with one commit on top', async () => {
   const on = (dir, branch) => { const hers = monaAt(dir, branch); commit(hers, 'm.js', 'x\n'); send(hers, branch, branch + ':mona/own'); sh(dir, 'pull', '-q', 'origin', branch); commit(dir, 'c.js', 'x\n'); send(dir, branch); };
   const dir = out(); on(dir, 'fix/a'); await pullRequest(dir, 'staging', 'ask', /It shows 3 commit\(s\)/);
-  // The branch below is still not of this one. Nothing can move under her commit, so only the other base is left.
+  // Nothing can move under her commit, so only the other base is left.
   const above = out(); sh(above, 'switch', '-qc', 'fix/b'); commit(above, 'b.js', 'x\n'); send(above, 'fix/b'); on(above, 'fix/b');
   await pullRequest(above, 'staging', 'deny', /1 commit\(s\) of fix\/a that staging does not have: \w+ fix: two \(Dev\)\. Do: take that branch as the base: gh pr create --base fix\/a$/);
   await pullRequest(above, 'fix/a', 'ask', /It shows 3 commit/);

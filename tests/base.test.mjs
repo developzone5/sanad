@@ -39,7 +39,7 @@ test('no merge that kept the own files hides it', () => {
   for (const command of [['merge', '-q', '-s', 'ours', 'main', '-m', 'newer'], ['pull', '-q', '--no-rebase', '-s', 'ours', 'origin', 'main']]) {
     const { dir } = colleagueMerged(); sh(dir, ...command); oneOn(dir, 'main'); assert.equal(back(dir), 'c.js, d.js', command.join(' '));
   }
-  // A conflict in line 1, solved with the whole own file: her line 9 had no conflict, and is lost. Without it the own line was simply chosen.
+  // A conflict in line 1, solved with the whole own file: her line 9 had no conflict, and is lost.
   for (const [also, wanted] of [[true, 'x.js'], [false, '']]) {
     const { dir, held } = colleagueMerged({ mine: (d) => line(d, 1, 'mine'), hers: (d) => { line(d, 1, 'hers'); if (also) line(d, 9, 'hers'); } });
     assert.throws(() => sh(dir, 'merge', 'main')); sh(dir, 'checkout', '--ours', 'x.js'); sh(dir, 'commit', '-qam', 'solved');

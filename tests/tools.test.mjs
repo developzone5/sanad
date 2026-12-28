@@ -88,7 +88,7 @@ test('.NET: the projects that reach the change, the test classes that name it, a
   const lib = '<Project><ItemGroup><PackageReference Include="x" /></ItemGroup></Project>', suite = (ref) => `<Project><PackageReference Include="Microsoft.NET.Test.Sdk" /><ProjectReference Include="${ref}" /></Project>`;
   const dir = newRepo({ files: { 'src/App/App.csproj': lib, 'src/App/Late.cs': 'public class LateRule {}', 'src/App/OrdersController.cs': 'class OrdersController {}', 'src/Web/Web.csproj': '<ProjectReference Include="..\\App\\App.csproj" />',
     'tests/App.Tests/App.Tests.csproj': suite('..\\..\\src\\Web\\Web.csproj'), 'tests/App.Tests/LateTests.cs': 'class LateTests { [Fact] void A() { new LateRule(); } }', 'tests/App.Tests/OrderApiTests.cs': 'class OrderApiTests { [Fact] void A() { Get("/api/orders"); } }',
-    'tests/App.Tests/OtherTests.cs': 'class OtherTests { [Fact] void B() {} }', 'tests/Far.Tests/Far.Tests.csproj': suite('..\\..\\src\\Far\\Far.csproj'), 'tests/Far.Tests/FarTests.cs': 'class FarTests { [Fact] void A() { new LateRule(); } }',
+    'tests/App.Tests/OtherTests.cs': 'class OtherTests { [MySqlFact(1)] void B() {} }', 'tests/Far.Tests/Far.Tests.csproj': suite('..\\..\\src\\Far\\Far.csproj'), 'tests/Far.Tests/FarTests.cs': 'class FarTests { [Fact] void A() { new LateRule(); } }',
     '.config/dotnet-tools.json': '{"tools":{"csharpier":{"version":"1.0.1"}}}' } });
   const r = jobs(dir, 'src/App/Late.cs');
   assert.deepEqual(r.tests, ['tests/App.Tests/LateTests.cs']);
@@ -152,7 +152,7 @@ test('a change of saved data needs a real database', async () => {
 test('a failed check names the failed tests, ten at most, with what was expected and received, and the setting that a skipped one needs', async () => {
   const dir = newRepo({ files: NODE }), red = Array.from({ length: 12 }, (_, i) => `test('case ${i + 1} instead of failing', () => assert.equal(late(11), 'no ${i + 1}'));\n`).join('');
   commit(dir, 'tests/late.test.js', `${LATE_TEST}test('it passes instead of failing', () => {});\n${red}test('on the database', { skip: !process.env.LATE_TEST_DB }, () => {});\n`);
-  const out = await checked(dir, 1, /check: FAILED[^]*1 test\(s\) that cover the change were skipped:\n {4}on the database # SKIP\n {8}needs LATE_TEST_DB\n/);
+  const out = await checked(dir, 1, /check: FAILED[^]*1 test\(s\) that cover the change were skipped:\n {4}on the database # SKIP\n {8}needs LATE_TEST_DB\. .* tests\(/);
   assert.match(out, / {4}case 1 instead of failing\n {8}expected 'no 1', received true\n[^]* {4}case 10 instead of failing\n {8}expected 'no 10', received true\n {4}and 2 more\n/); assert.doesNotMatch(out, /it passes|case 11/);
 });
 test('the failed tests in the output of each tool: the name, the file, and the first line of expected and received', () => {
@@ -170,15 +170,14 @@ test('a test that is red in the same way before the change is named and does not
   const old = LATE_TEST + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", dir = newRepo({ files: { ...NODE, 'tests/old.test.js': old } }), result = () => openPoints(dir).some((p) => p.id === 'check');
   lateAfter(dir, 9);
   await checked(dir, 0, /check: passed[^]*For the hand-over: 1 test\(s\) are red before this change too, in the same way on \w{8}: the 12th is late/); assert.equal(result(), false); assert.equal(sh(dir, 'worktree', 'list').split('\n').length, 1);
-  // One command with both: only the new one is a fault of this change.
   lateAfter(dir, 11); const both = await checked(dir, 1, /check: FAILED[^]*test failed[^\n]*\n {4}[^\n]*the 11th is late\n[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/); assert.equal(both.match(/the 12th is late/g).length, 1, both);
   commit(dir, 'late.js', NODE['late.js'].replace('return d > 10', "return 'no'"));
   await checked(dir, 1, /check: FAILED[^]*the 12th is late\n {8}expected 'yes', received 'no'/); assert.equal(result(), true, 'red in another way is a fault of this change');
-  // A test may read a file that git ignores, so the copy of the base gets it: without it this test would be red there with the same words.
-  const reads = "import fs from 'node:fs';\ntest('with its settings', () => assert.equal(fs.existsSync('.env.test') && late(11), true));\n", ignores = newRepo({ files: { ...NODE, 'tests/old.test.js': old + reads, '.gitignore': '.env.test\nnode_modules/\ndata/\nhtmlcov/\n' } });
-  for (const name of ['node_modules/x/index.js', 'htmlcov/index.html', '.env.test']) write(ignores, name, 'A=1'); lateAfter(ignores, 9);
+  // A test may read what git ignores, so the copy of the base has it too: else it would be red there with the same words.
+  const reads = "import fs from 'node:fs';\ntest('with its settings', () => assert.equal(fs.existsSync('.env.test') && fs.existsSync('data/x') && late(11), true));\n", ignores = newRepo({ files: { ...NODE, 'tests/old.test.js': old + reads, '.gitignore': '.env.test\nnode_modules/\ndata/\nLogs/\ngen/\n' } });
+  for (const name of ['node_modules/x/index.js', 'Logs/a.js', 'data/x', 'gen/a.js', '.env.test']) write(ignores, name, 'A=1'); lateAfter(ignores, 9);
   await checked(ignores, 0, /1 test\(s\) are red before this change too[^\n]*: the 12th is late/); lateAfter(ignores, 11); await checked(ignores, 1, / {4}[^\n]*with its settings\n[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/);
-  write(ignores, 'data/x', '1'); await checked(ignores, 1, /the 12th is late[^]*nobody can say: git ignores data\/, so a copy of \w{8} lacks it/);
+  assert.ok(fs.existsSync(path.join(ignores, 'data/x')), 'only its link goes'); write(ignores, 'data/a.js', '1'); await checked(ignores, 1, /the 12th is late[^]*nobody can say: it uses data\/, which git ignores/);
   const none = newRepo({ files: { ...PROJECT, 'tests/late.test.js': old } }); lateAfter(none, 9);
   await checked(none, 1, /no test that covers the change passed/);
   const lost = newRepo({ files: { ...NODE, 'tests/old.test.js': LATE_TEST + "test('the list', () => { late(1); throw new Error('connect ECONNREFUSED'); });\n" } }); lateAfter(lost, 9);
@@ -199,7 +198,7 @@ test('a command that prints nothing is stopped with its children, one that print
 let count = 0;
 const file = (text) => { const f = path.join(temp, `text${++count}.md`); fs.writeFileSync(f, text); return f; };
 /** A plan in its form, in both languages. The words are short; the signs say what each line is. */
-const EXAMPLES = '| E1 | 9 | 0 |\n| E2 | 10 | 1 |\n', codeOf = (why) => `   \`a.js:1\`\n   \`\`\`js\n   one // ${why}\n   \`\`\`\n`;
+const EXAMPLES = '| E1 | 9 | 0 |\n| E2 | 10 | 1 |\n', codeOf = (why, more = '') => `   \`a.js:1\`\n   \`\`\`js\n   one // ${why}\n${more}   \`\`\`\n`;
 const PLAN = `
 ## 1. The problem
 [TICKET-7](https://example.com/TICKET-7)
@@ -242,10 +241,8 @@ The service compares with the right day.
 - § nothing says it
 
 ## 5. Apply it yourself
-| Open | \`a.js\` |
-|---|---|
-| Write | \`day > 10\` |
-| See | a refusal |
+1. **Compare with the 10th** under the line that is there.
+${codeOf('the old day', '   + two // the 10th\n')}   ✔ a refusal
 
 ## 6. What to remember
 1. One rule.
@@ -288,10 +285,8 @@ ${codeOf('هنا المقارنة')}2. **قاعدة البيانات** تحفظ 
 | ما الذي يبقى؟ | نص الصفحة |
 
 ## 5. طبّقها بنفسك
-| افتح | \`a.js\` |
-|---|---|
-| اكتب | \`day > 10\` |
-| المفروض تشوف | رفضًا |
+1. **قارن بيوم 10** تحت السطر الموجود.
+${codeOf('اليوم القديم', '   + two // يوم 10\n')}   ✔ رفض الطلب
 
 ## 6. الخلاصة
 1. قاعدة.
@@ -364,11 +359,11 @@ test('an Arabic page goes from right to left, and its code, JSON and numbers sta
 });
 test('review plan names all that the form lacks', async () => {
   const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
-    ['| Price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['| Write |', '| '], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
+    ['| Price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['   ✔ a', '   a'], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
   const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN), dir = newRepo(), out = await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2);
   for (const part of ['1 lacks the link', '1 lacks the row | Side', '1 lacks the small example', '1 lacks the cause', '2 lacks at stop 1 its **name**', '2 lacks its form', '1 line(s) of code end without an explanation', 'a.js:1 does not have this code, copy it as it is: two', 'is: six',
-    '3 lacks the table of answers', '4 lacks below "Q1 Is day 10 still allowed?" the line ✔, §', '6 lacks its form']) assert.ok(out.includes(part), part + '\n' + out);
-  assert.equal(out.trim().split('\n').length, 13, out); assert.ok(!fs.existsSync(gateFile(dir)));
+    '3 lacks the table of answers', '4 lacks below "Q1 Is day 10 still allowed?" the line ✔, §', '5 lacks its form', '6 lacks its form']) assert.ok(out.includes(part), part + '\n' + out);
+  assert.equal(out.trim().split('\n').length, 14, out); assert.ok(!fs.existsSync(gateFile(dir)));
   await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /not kept:\n- it has no part 1, 2, 3, 5, 6, 7\.[^\n]*\n$/, 2);
   await says(review(dir, 'plan', file(PLAN_AR.replace('// يوم 11 بعد يوم 10، فهو متأخر', '// day 11 is late'))), /without an explanation[^\n]*First: \+ if \(day > 10\)/, 2); await says(review(dir, 'plan', file(PLAN_AR.replace('يوم 11 بعد', 'day بعد'))), /sentences: day\./, 2);
   await reviewed(dir, /Kept/, 'plan', planOf('x', PLAN.replaceAll('`a.js:1', '`api: b.cs:1')));
@@ -386,14 +381,14 @@ test('a reader reads the first plan once, and what it misses goes into the plan'
 test('a result that only a programmer reads is sent back, and the form has Arabic words', async () => {
   const dir = newRepo(), rows = (...results) => PLAN_AR.replace(EXAMPLES, results.map((r, i) => `| E${i + 1} | البريد null | ${r} |\n`).join(''));
   await says(review(dir, 'plan', file('# التأخر\n' + rows('200 وnull', '`200` and `null`', 'None', '[]', 'النموذج فارغ (200، null)', '115.00', '0', 'OK'))), /not kept:\n- E1, E2, E3, E4: the result says only what the code answers\.[^\n]*\n$/, 2);
-  const split = '\nيصل مع Part 2، والملف `Part 2.md`.\n\n| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n\n```json\n{ "a": "Part 3" }\n```\n\n## 6. ';
-  const page = (plan) => keptPage(plan, dir), ar = await page('# التأخر\n' + rows('النموذج فارغ').replace('\n## 6. ', split));
+  const split = '\nيصل مع Part 2، والملف `Part 2.md`.\n\n| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n\n```json\n{ "a": "Part 3" }\n```\n\n## 7. ';
+  const page = (plan) => keptPage(plan, dir), ar = await page('# التأخر\n' + rows('النموذج فارغ').replace('\n## 7. ', split));
   for (const part of ['<p dir="rtl">بلا رابط: طلب في المحادثة</p>', 'يصل مع الجزء 2، والملف <code>Part 2.md</code>', '<td dir="rtl">الجزء 1</td>', 'Part 3']) assert.ok(ar.includes(part), part + '\n' + ar);
   assert.doesNotMatch(ar, /No link/); assert.equal(readJson(gateFile(dir)).parts, 1, 'the plan itself keeps the words of the form');
   assert.match(await page('# Late\n' + PLAN.replace(/\[TICKET-7.*/, 'No link: a chat on Part 1')), /No link: a chat on Part 1/);
 });
 test('a Latin word or a date turns nothing around it in an Arabic line', async () => {
-  const lines = ['يرى {QA-02} مرتين: آخر الصفحة 1 وأول 2.', 'لغة {C#} مع {.NET 8}، و({30s}) هنا', 'في {2026-12-27} صار {90%} والفرق {-5} من 8.5', 'نسخة {API (v2)} من **{Release 5}** في [{A B}](https://x.com) الآن فقط']; // { } is what stands alone
+  const lines = ['يرى {QA-02} مرتين: آخر الصفحة 1 وأول 2.', 'لغة {C#} مع {.NET 8}، و({30s}) هنا', 'في {2026-12-27} صار {90%} والفرق {-5} من 8.5', 'نسخة {API (v2)} من **{Release 5}** في [{A B}](https://x.com) الآن فقط']; // { } stands alone
   const text = [...lines, '| أ | ب |\n|---|---|\n| x | QA-02 في 2 |', '## 5. طبّقها'].join('\n\n').replace(/[{}]/g, ''), page = (await keptPage('# التأخر\n' + PLAN_AR.replace('## 5. طبّقها', text))).replace(/<bdi dir="ltr">(.*?)<\/bdi>/g, '{$1}');
   for (const part of [...lines.slice(0, 3), 'من <strong>{Release 5}</strong> في <a href="https://x.com">{A B}</a>', '{API (v2)}', '<td>{QA-02} في 2</td>']) assert.ok(page.includes(part), part + '\n' + page);
 });
@@ -401,7 +396,7 @@ test('the page and its parts', async () => {
   const [en, ar] = await Promise.all([keptPage('# Late\n' + PLAN), keptPage('# التأخر\n' + PLAN_AR)]), [open, ...folded] = en.split('<details'); assert.equal(folded.length, 1);
   for (const part of ['<section class="p1"><h2 dir="ltr">1. The problem</h2><p class="lead" dir="ltr">', '<td><b class="bad"><code>new</code></b><i>(too late)</i></td><td><b dir="ltr">A</b><b class="bad" dir="ltr">B</b></td>', '<td><b class="good" dir="ltr">refused</b></td>', '<strong>The cause:</strong> The server',
     '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div><span dir="ltr">the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr"><i class="k">if</i> <i class="b0">(</i>day &#62; <i class="n">10</i><i class="b0">)</i> <i class="b0">{</i></code>',
-    '<section class="ask"><h2 dir="ltr">4.', '<strong>My advice:</strong> Yes', '<strong>If yes:</strong> The', '<strong>If no:</strong> The', '<strong>Where it is said:</strong> nothing', 'class="p6"']) assert.ok(open.includes(part), part + '\n' + open);
+    '<section class="ask"><h2 dir="ltr">4.', '<strong>My advice:</strong> Yes', '<strong>If yes:</strong> The', '<strong>If no:</strong> The', '<strong>Where it is said:</strong> nothing', '<div class="good"><span dir="ltr">the 10th</span>', '<strong>You should see:</strong> a refusal', 'class="p6"']) assert.ok(open.includes(part), part + '\n' + open);
   assert.doesNotMatch(open, /[★✔§✘]/); assert.ok(folded[0].startsWith(' class="check"><summary><h2 dir="ltr">What Sanad checks</h2><span>Examples: 2. You can skip this.</span></summary>'), folded[0]); assert.ok(folded[0].includes('<tr class="try "><td>E1</td>'), folded[0]);
   const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** قول المهمة.\n✔ إن قلت نعم: موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. ', asked = await keptPage('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('\n## 5. ', q));
   for (const part of ['<strong>السبب:</strong>', '<strong>رأيي:</strong> نعم قول المهمة', '<li class="yes" dir="rtl"><strong>إذا نعم:</strong> موعد', 'إذا لا:<', '<code>docs/rules.md:4</code>', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>', '<span>التجارب: 2. تقدر تتخطاها.</span>']) assert.ok(asked.includes(part), part + '\n' + asked);
@@ -498,7 +493,7 @@ test('a pull request that exists: both briefs hold its ticket and its commit, an
   const dir = newRepo({ files: NODE });
   lateAfter(dir, 9); const head = sh(dir, 'rev-parse', 'HEAD');
   sh(dir, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head'); sh(dir, 'switch', '-q', '-C', 'fix/a', 'main');
-  // The stand-in answers inside the script, because Windows starts no script by the name gh.
+  // Inside the script, because Windows starts no script by the name gh.
   write(temp, 'gh.mjs', `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const real = child.spawnSync, stdout = JSON.stringify({ title: 'TICKET-7', body: 'The words of the author', baseRefName: process.env.PR_BASE, headRefOid: '${head}' });
@@ -520,7 +515,7 @@ syncBuiltinESMExports();`);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md', 'report-one.md', 'ticket.md']);
   assert.doesNotMatch(await briefs(['## No ticket', 'so nothing is approved', 'Its text is a claim', '## How this project does it']), /moved on/);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md'], 'a new first read leaves no report and no ticket of the earlier one');
-  // On top of another pull request, and newer code of the shared branch uses what this one changes.
+  // On another pull request, and newer code of the shared branch uses what this one changes.
   env.PR_BASE = 'feature'; sh(dir, 'push', '-q', 'origin', 'main:feature');
   const other = newRepo({ files: NODE }); sh(other, 'remote', 'set-url', 'origin', sh(dir, 'remote', 'get-url', 'origin'));
   sh(other, 'fetch', '-q', 'origin'); sh(other, 'switch', '-q', '-C', 'main', 'origin/main'); commit(other, 'newer.js', "import './late.js';\n"); sh(other, 'push', '-q', 'origin', 'main');
@@ -548,12 +543,12 @@ test('the gate at the end names all that is missing at once; a whole part passes
   const link = /Its page: (\S+)/.exec(await done(part + way, /hand-over is complete\.\n[^]*End your turn now\.[^]*- student: http:\/\/localhost:4100\/loans \(sign in at http:\/\/localhost:4100\/login\)[^]*its last line: Write push when you have tried it\.\s*$/, 0))[1], html = fs.readFileSync(new URL(link), 'utf8');
   assert.ok(html.indexOf('>1. ') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('>2. '), html);
   const [shown, ...folded] = html.split(/<details(?: class="check".*?)?>/); assert.match(shown, /4100\/loans/); assert.match(html, /class="check" open>[^]*<span>Passed: 1\/2<\/span>[^]*<tr class="try good"><td>E1<\/td><td>9<\/td><td>0<small dir="rtl">مقبول<\/small><\/td><\/tr><tr class="try bad"/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time', 'What Sanad checks']);
-  // The turn ends with the hand-over. Only a word that the developer typed after it frees the push: not an earlier one, not a paste.
+  // Only a word that the developer typed after the hand-over frees the push: not an earlier one, not a paste.
   const at = readJson(gateFile(dir)).at, user = (content, ms) => ({ type: 'user', timestamp: new Date(at + ms).toISOString(), message: { content } });
   const waits = /the developer has written nothing since the hand-over\. Do: end your turn/; await push('deny', waits);
   await push('deny', waits, [user('push when it is ready', -5000), user('<pasted_content id="1">push</pasted_content>', 5000), user('[Request interrupted by user]', 6000)]);
   await push('ask', /The check passed/, [user('push', 5000)]); const typed = [user('push', 86_400_000)];
-  // Other code: nothing was opened on it. The part is written again and takes the place of the first one.
+  // Other code: nothing was opened on it. The new part takes the place of the first one.
   lateAfter(dir, 9); assert.deepEqual(openPoints(dir).map((p) => p.id).filter((id) => ['done', 'one'].includes(id)), ['one'], 'a later commit needs no second gate, but the first push takes one commit');
   passed(dir); await done(part + way, /4100\/loans, \S+4100\/login goes out[^]*- the link\. Do: [^\n]*app wait <role> <path>/, 2);
   writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true }); await done(part + way.slice(way.indexOf('###')) + '\nNo link: a library', /late\.js: the code from start to end/, 2); await done(part + way.slice(way.indexOf('###')).replace('| `a.js`', '| late.js | x | y |\n| `a.js`') + '\nNo link: a library', /- no link, and why/, 0); await push('deny', /2 commits instead of one/, typed);

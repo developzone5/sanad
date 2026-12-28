@@ -225,7 +225,7 @@ function jobsOf(flow, flows, read, depth = 0) {
 // ---- What a command runs ----
 
 const NOWHERE = '?/'; // a folder that only the shell knows
-/** The single commands of a shell text, each with its folder. Left out: what stands in a condition or a loop, and what may hide a fault. */
+/** The single commands of a shell text, each with its folder. Left out: a condition, a loop, and what may hide a fault. */
 function commandsIn(text, cwd, shell = '') {
   const out = [],
     safePipe = shell === 'bash' || /pipefail/.test(text);
@@ -263,7 +263,7 @@ const wordsOf = (cmd) => (cmd.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map(
 const PLACE = /^(?:--prefix|--cwd|--dir|-C)$/,
   ONE = /^(?:-w|--workspace|-F|--filter|workspace)$/,
   ALL = /^(?:-r|--recursive|-ws|--workspaces|workspaces|foreach|-A|--all|-pt|-p|-t|--parallel|--if-present)$/;
-/** `npm test`, `pnpm --filter web test`, `turbo run test`: the scripts of the packages that it starts. Null: no such command. */
+/** `npm test`, `pnpm --filter web test`, `turbo run test`: the scripts that it starts. Null: no such command. */
 function scriptsOf({ cmd, cwd }, repo) {
   const words = wordsOf(cmd.replace(/^(?:npx|bunx)\s+(?:(?:-y|--yes)\s+)?(?=turbo\b)/, '')),
     tool = words.shift();
@@ -364,7 +364,7 @@ function serviceOf({ cmd, cwd }, repo) {
   return [{ cmd: asked, cwd: near(path.posix.join(from, deeper) + '/').replace(/^\.\//, '') }];
 }
 
-/** The test tools: the kind of file that each runs, its options that leave no test out, and those of them that take the next word. */
+/** The test tools: the files that each runs, its options that leave no test out, and those of them that take a word. */
 const TOOLS = {
     vitest: [
       JS,
@@ -449,7 +449,7 @@ function globIn(glob) {
     });
   return attempt(() => new RegExp(`^${source(glob.replace(/^(?:<rootDir>|\.)?\//, ''))}$`), null);
 }
-/** The texts of a list in a settings file. Undefined: it names none. Null: it holds more than texts. */
+/** The texts of a list in a settings file. Undefined: none is named. Null: it holds more. */
 function listIn(text, key) {
   const at = [...text.matchAll(new RegExp(`(?<![\\w.-])(["']?)${key}\\1\\s*:`, 'g'))],
     // configDefaults of vitest names only packages and builds.
@@ -466,7 +466,7 @@ function listIn(text, key) {
     .filter(Boolean)
     .map((it) => it.replace(/\\(.)/g, '$1'));
 }
-/** The text without the blocks of these names: they have lists of their own, about other things. */
+/** The text without the blocks of these names: their lists are about other things. */
 function withoutBlocks(text, names) {
   for (let m; (m = new RegExp(`\\b(?:${names})\\s*:\\s*\\{`).exec(text));) {
     let i = m.index + m[0].length;
@@ -475,7 +475,7 @@ function withoutBlocks(text, names) {
   }
   return text;
 }
-/** What stands in an object itself, without the objects in it. The text begins behind its bracket. Null: it has no end. */
+/** What stands in an object itself, without the objects in it. The text begins behind its bracket. Null: no end. */
 function outerOf(text) {
   let depth = 1,
     out = '{';
@@ -491,7 +491,7 @@ function outerOf(text) {
 const PRESET = /^["'](?:ts-jest|react-native)["'/]/;
 const HIDDEN = 'has settings that only it can work out',
   LEFT_OUT = 'leaves it out in its settings';
-/** Why the settings of vitest or jest in this folder keep it from this test file, or ''. What cannot be read for certain is a reason too. */
+/** Why the settings of vitest or jest in this folder keep it from this test file, or ''. Not certain is a reason too. */
 function settingsOf(name, cwd, file, { read, tracked }) {
   const inside = file.slice(cwd.length),
     here = (test) => tracked.filter((f) => f.startsWith(cwd) && test.test(f.slice(cwd.length))),
@@ -558,7 +558,7 @@ function settingsOf(name, cwd, file, { read, tracked }) {
     ];
   return checks.includes(null) ? HIDDEN : checks.every(Boolean) ? '' : LEFT_OUT;
 }
-/** Why this command does not certainly run this test file, or ''. An option that is not known is a reason: it may leave tests out. */
+/** Why this command does not certainly run this test file, or ''. An unknown option is a reason: it may leave tests out. */
 function whyNot({ name, words }, cwd, file, repo) {
   const { read, exists, tracked } = repo,
     [, free, valued] = TOOLS[name] ?? [, OTHER_FREE, OTHER_VALUED],
