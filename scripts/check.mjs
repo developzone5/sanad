@@ -119,7 +119,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     plan.left.push(...others.filter((f) => !rest.includes(f)));
     plan.rest.push(...rest);
     plan.tests.push(...run, ...rest);
-    return [run.filter(has), ...groupsOf(rest.filter(has))].filter((group) => group.length);
+    return [...(alone ? groupsOf(run.filter(has)) : [run.filter(has)]), ...groupsOf(rest.filter(has))].filter((group) => group.length);
   };
   const each = (type, home, what) => {
     const mine = changed.filter((f) => type.test(f) && !E2E.test(f));
@@ -388,7 +388,7 @@ function failure(j, old = []) {
     kept = j.ready ? 'These commands were kept for this part and no longer start' : 'The project may run this another way';
   if (/docker/i.test(gone) && /connect/i.test(gone)) return `${j.name} cannot start here: ${own.DOCKER_OFF}`;
   if (gone) return `${j.name} cannot start here: ${gone}\n    ${nextStep(j.folder, kept)}\n    whole output: ${j.log}`;
-  const named = j.kind === 'test' ? failuresOf(j.text).filter((it) => !old.includes(it.name)) : [];
+  const named = j.kind === 'test' ? failuresOf(j.text).filter((it) => ![...old, ...(j.late ?? [])].includes(it.name)) : [];
   return `${j.name} failed: ${j.cmd.slice(0, 160)}\n${named.length ? namesOf(named) : firstLines(j.text)}\n    whole output: ${j.log}`;
 }
 
@@ -416,38 +416,64 @@ function skippedLines(skipped, { tracked, read, tests }) {
   return [...lines, ...(skipped.length > 10 ? [`    and ${skipped.length - 10} more`] : [])].join('\n');
 }
 
-const LOST = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|time[d ]*-?out|connection|connect to/i;
+const LATE = /time[d ]*-?out/i,
+  LOST = /ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|time[d ]*-?out|connection|connect to/i;
+/** The jobs with tests, for these files alone. */
+const testLanes = (top, files, parts) =>
+  planFor(top, files, { alone: true, parts }).lanes.filter((lane) => lane.some((j) => j.kind === 'test'));
+/** Is it a test of this file? .NET names only the class. */
+const isIn = (it, f) => (it.file ? it.file.replaceAll('\\', '/').endsWith(f) || f.endsWith(it.file) : it.name.includes(stem(f)));
+/** A test that hit its time limit beside all others runs once more, alone. What passes then is no failure: `late` names it. */
+async function lateAgain(top, jobs, reports) {
+  const named = (j) => (j.kind === 'test' && !j.hung && failuresOf(j.text).length === j.failed ? failuresOf(j.text) : []),
+    late = new Map(jobs.map((j) => [j, named(j).filter((it) => LATE.test(it.why))])),
+    files = jobs.flatMap((j) => (j.files ?? []).filter((f) => late.get(j).some((it) => isIn(it, f))));
+  if (!files.length) return;
+  const again = (await runPlan(testLanes(top, files), reports)).filter((j) => j.kind === 'test' && j.ran && !j.hung),
+    red = again.flatMap((j) => failuresOf(j.text)).map((it) => it.name);
+  for (const j of jobs) {
+    const mine = late.get(j).filter((it) => !red.includes(it.name) && again.some((one) => one.files.some((f) => isIn(it, f))));
+    if (!mine.length) continue;
+    j.late = mine.map((it) => it.name);
+    j.failed = Math.max(0, j.failed - mine.length);
+    if (!j.failed) j.code = 0;
+  }
+}
 /**
  * The names of the failed tests, for each job, that fail in the same way on the commit that the branch began on. They run there in a
- * copy that also has what git ignores. A lost connection excuses nothing: it says nothing about the code.
+ * copy that also has what git ignores. A lost connection excuses nothing: it says nothing about the code. `proven`: those that a check
+ * of this code found already. They do not run again, and new ones are added.
  */
-async function redBefore(top, sha, jobs, ignored) {
+async function redBefore(top, sha, jobs, ignored, proven) {
   const same = (one) => one.why.replace(/\(?\d+(?:\.\d+)? ?m?s\)?|0x[0-9a-f]+|[0-9a-f]{8}-[0-9a-f-]{27}|(?:\w:)?[\\/]\S+/gi, ''),
-    failures = new Map(jobs.map((j) => [j, j.kind === 'test' && !j.hung && j.files?.length ? failuresOf(j.text) : []])),
-    open = jobs.filter(
-      (j) => failures.get(j).length && failures.get(j).length === j.failed && !failures.get(j).some((it) => LOST.test(it.why)),
-    ),
+    isProven = (it) => proven.some((old) => old.name === it.name && old.why === same(it)),
+    named = (j) => failuresOf(j.text).filter((it) => !j.late?.includes(it.name)),
+    open = jobs.filter((j) => j.kind === 'test' && !j.hung && j.files?.length && j.failed && named(j).length === j.failed),
+    asked = open.filter((j) => named(j).some((it) => !isProven(it) && !LOST.test(it.why))),
     there = new Set(git(top, ['ls-tree', '-r', '--name-only', '-z', sha]).split('\0')),
-    files = [...new Set(open.flatMap((j) => j.files))].filter((f) => there.has(f));
-  if (!files.length) return new Map();
-  const folders = ignored.filter((f) => f.endsWith('/')),
-    copy = copyOf(top, sha, folders);
-  try {
-    for (const f of ignored) if (!f.endsWith('/') && !isBig(top, f)) fs.cpSync(path.join(top, f), path.join(copy.dir, f), { force: false });
-    const lanes = planFor(copy.dir, files, { alone: true, parts: own.partsOf(top) }).lanes.filter((lane) =>
-        lane.some((j) => j.kind === 'test'),
-      ),
-      then = (await runPlan(lanes, copy.runs)).filter((j) => j.kind === 'test').flatMap((j) => failuresOf(j.text)),
-      wasRed = (it) => then.some((old) => old.name === it.name && same(old) === same(it));
-    const names = (j) =>
-      failures
-        .get(j)
-        .filter(wasRed)
-        .map((it) => it.name);
-    return new Map(open.map((j) => [j, names(j)]).filter(([, some]) => some.length));
-  } finally {
-    copy.end();
+    filesOf = (j) => {
+      const own = named(j).map((it) => j.files.filter((f) => isIn(it, f)));
+      return own.every((some) => some.length) ? own.flat() : j.files; // one that shows no file: all of its job
+    },
+    files = [...new Set(asked.flatMap(filesOf))].filter((f) => there.has(f));
+  let why = jobs.some((j) => j.kind === 'test') && !open.length ? 'the output of the tests does not name each failed one' : '';
+  if (files.length) {
+    const folders = ignored.filter((f) => f.endsWith('/')),
+      copy = copyOf(top, sha, folders);
+    try {
+      for (const f of ignored)
+        if (!f.endsWith('/') && !isBig(top, f)) fs.cpSync(path.join(top, f), path.join(copy.dir, f), { force: false });
+      const then = (await runPlan(testLanes(copy.dir, files, own.partsOf(top)), copy.runs)).filter((j) => j.kind === 'test');
+      if (!testsIn(then))
+        why =
+          'they did not start there: ' + (then.map(cannotStart).find(Boolean) ?? then[0]?.text.trim().split('\n')[0] ?? 'the build failed');
+      for (const it of then.flatMap((j) => failuresOf(j.text))) if (!isProven(it)) proven.push({ name: it.name, why: same(it) });
+    } finally {
+      copy.end();
+    }
   }
+  const names = (j) => named(j).flatMap((it) => (isProven(it) && !LOST.test(it.why) ? [it.name] : []));
+  return { old: new Map(open.map((j) => [j, names(j)]).filter(([, some]) => some.length)), why };
 }
 /** What git ignores and a tool makes again. */
 const AGAIN =
@@ -570,8 +596,12 @@ async function main(args) {
   // Nor did it see what CI leaves out for another base.
   const into = lib.intoOf(top),
     passed = lib.lastPassed(top, base.sha),
-    seen = readJson(lib.checkFile(top, passed)),
-    last = !seen || seen.into !== into || Object.values(parts).some((part) => part.at > seen.at) ? '' : passed,
+    seenOn = (code) => {
+      const seen = readJson(lib.checkFile(top, code));
+      return seen?.into === into && !Object.values(parts).some((part) => part.at > seen.at) ? seen : null;
+    },
+    last = seenOn(passed) ? passed : '',
+    { green = {}, proven = [] } = (!loose.length && seenOn(tree)) || {}, // what a check of exactly this code found, though it did not pass
     changed = changedSince(top, base.sha),
     fresh = last ? changedSince(top, last) : changed,
     texts = new Map(),
@@ -590,11 +620,23 @@ async function main(args) {
     return 2;
   }
 
-  const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports),
+  // A command that passed on exactly this code does not run again. A build does, for the tests that stand on it.
+  const idOf = (j) => `${j.name}: ${j.cmd.replaceAll(path.join(top), '')}`,
+    isGreen = (j) => Object.hasOwn(green, idOf(j)),
+    kept = plan.lanes.flat().filter(isGreen),
+    lanes = plan.lanes.filter((lane) => !lane.every(isGreen)).map((lane) => lane.filter((j) => j.kind === 'build' || !isGreen(j))),
+    fromNow = plan.missing.length ? [] : await runPlan(lanes, reports);
+  await lateAgain(
+    top,
+    fromNow.filter((j) => j.code),
+    reports + '-again',
+  );
+  const done = [...fromNow, ...kept.filter((j) => !fromNow.some((it) => idOf(it) === idOf(j))).map((j) => ({ ...j, ...green[idOf(j)] }))],
     red = done.filter((j) => j.code !== 0),
     ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
     lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
-    old = red.length && !lacks.length && !red.some(cannotStart) ? await redBefore(top, base.sha, red, ignored) : new Map(),
+    compared = red.length && !lacks.length && !red.some(cannotStart),
+    { old, why: apart } = compared ? await redBefore(top, base.sha, red, ignored, proven) : { old: new Map(), why: '' },
     failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
     tests = done.filter((j) => j.kind === 'test');
   const ran = testsIn(tests),
@@ -603,6 +645,11 @@ async function main(args) {
     notes = [];
   if (lacks.length)
     notes.push(`Whether a red test was red before this change too, nobody can say: it uses ${few(lacks)}, which git ignores`);
+  if (apart)
+    notes.push(`Whether a red test was red before this change too, nobody can say: ${apart}. The next check tries only that again`);
+  if (kept.length) notes.push(`${kept.length} command(s) passed before on this same code and did not run again`);
+  const late = done.flatMap((j) => j.late ?? []);
+  if (late.length) notes.push(`${late.length} test(s) hit their time limit beside the others and passed alone: ${few(late)}`);
   if (old.size) {
     const names = [...old.values()].flat();
     notes.push(
@@ -646,7 +693,18 @@ async function main(args) {
 
   const ok = !problems.length;
   if (!loose.length && !dirty(top).length && lib.treeOf(top) === tree)
-    lib.writeJson(lib.checkFile(top, tree), { ok, why: problems.map((x) => x.split('\n')[0]).join('; '), into, at: Date.now() });
+    lib.writeJson(lib.checkFile(top, tree), {
+      ok,
+      why: problems.map((x) => x.split('\n')[0]).join('; '),
+      into,
+      at: Date.now(),
+      green: Object.fromEntries(
+        done
+          .filter((j) => j.code === 0 && !j.skipped?.length && (j.kind !== 'test' || j.ran))
+          .map((j) => [idOf(j), { code: 0, ran: j.ran, failed: 0, skipped: [], text: '' }]),
+      ),
+      proven,
+    });
   else
     notes.push(
       `This result does NOT count for a push: ${loose.length ? 'not committed: ' + few(loose.map((l) => l.slice(3))) : 'the code changed while it ran'}. Commit, then run it again.`,

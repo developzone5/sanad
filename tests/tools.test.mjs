@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { commit, guard, LATE_TEST, lateAfter, newRepo, passed, PROJECT, run, said, says, sh, temp, write } from './help.mjs';
+import { LATE, commit, guard, LATE_TEST, lateAfter, newRepo, passed, PROJECT, run, said, says, sh, temp, write } from './help.mjs';
 import { planFor } from '../scripts/check.mjs';
 import { failuresOf, resultOf } from '../scripts/results.mjs';
 import { stamp, timePart } from '../scripts/time.mjs';
@@ -133,6 +133,10 @@ test('a change that very many tests name runs the nearest first, and leaves to C
   const many = jobs(newRepo({ files: { ...Object.fromEntries(Object.entries(cs).filter(([name]) => !/Page/.test(name))), 'T/LateRuleTests.cs': Array.from({ length: 300 }, (_, i) => `class LateRuleNumber${i}Tests { [Fact] LateRule x; }`).join('\n') } }), 'App/Late.cs').cmds.filter((c) => /^dotnet test/.test(c));
   assert.ok(many.length > 1 && many.every((c) => c.length < 6500), String(many.map((c) => c.length))); assert.equal(many.join().match(/~LateRuleNumber\d+Tests/g).length, 300);
 });
+test('files that run alone never make a command that is too long for Windows', () => {
+  const names = Array.from({ length: 150 }, (_, i) => `src/${'long/'.repeat(9)}page${i}.test.js`), dir = newRepo({ files: { 'package.json': PROJECT['package.json'], ...Object.fromEntries(names.map((f) => [f, 'x'])) } }), runs = planFor(dir, names, { alone: true }).lanes.flat().filter((j) => j.kind === 'test');
+  assert.ok(runs.length > 1 && runs.every((j) => j.cmd.length < 7000)); assert.deepEqual(runs.flatMap((j) => j.files).sort(), names.toSorted());
+});
 test('Node and Python: the project\'s own tools, on the changed files', () => {
   const dir = newRepo({ files: { 'web/package.json': '{"scripts":{"typecheck":"tsc","test":"vitest"},"devDependencies":{"vitest":"1","eslint":"9"}}', 'web/src/late.ts': 'x', 'web/src/list.ts': "import { late } from './late'", 'web/src/late.test.ts': "import './late'", 'web/src/list.test.ts': "import '@/list'", 'web/src/far.test.ts': "import './far'; // a late word",
     'web/e2e/late.spec.ts': 'x', 'pnpm-lock.yaml': '', 'api/pyproject.toml': '[tool.ruff]\n[tool.mypy]\n', 'api/late.py': 'x', 'api/tests/test_late.py': 'from late import x', 'api/tests/test_far.py': 'import far' } });
@@ -165,6 +169,20 @@ test('the failed tests in the output of each tool: the name, the file, and the f
     ['--- FAIL: TestLate (0.00s)\n    late_test.go:9: got 3, want 4\nFAIL\n', 'TestLate', '', 'late_test.go:9: got 3, want 4'],
     ["---- late::the_11th stdout ----\nthread 'late' panicked at src/a.rs:5:9:\nassertion `left == right` failed\n  left: 3\n right: 4\n", 'late::the_11th', '', 'expected 4, received 3'],
   ]) assert.deepEqual(failuresOf(text).map((f) => [f.name, f.file, f.why]), [wanted], text);
+});
+test('a check that failed keeps what passed: the same code runs only the rest again, and compares nothing twice', async () => {
+  const log = path.join(temp, 'ran'), ok = log + '-ok', count = (name) => `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)}, '${name} ');\n${LATE_TEST}`, ran = () => { const names = fs.readFileSync(log, 'utf8').trim().split(' ').sort(); fs.rmSync(log); return names; };
+  const files = { 'b/tests/old.test.js': count('old') + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", 'a/tests/late.test.js': count('a') + "test('late', () => {});\n" };
+  for (const part of ['a', 'b']) for (const name of ['package.json', 'late.js']) files[`${part}/${name}`] = PROJECT[name];
+  const dir = newRepo({ files }); commit(dir, 'b/tests/new.test.js', count('new') + `test('it is ready', () => assert.ok(fs.existsSync(${JSON.stringify(ok)})));\n`); for (const part of ['a', 'b']) commit(dir, part + '/late.js', LATE.replace('10', '9'));
+  await checked(dir, 1, /it is ready[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/); assert.deepEqual(ran(), ['a', 'new', 'old', 'old']);
+  fs.writeFileSync(ok, ''); await checked(dir, 0, /check: passed[^]* 3 test\(s\) ran[^]*1 command\(s\) passed before on this same code and did not run again[^]*the 12th is late/); assert.deepEqual(ran(), ['new', 'old']);
+});
+test('a test that hits its time limit runs once more, alone, and a slow one stays red', async () => {
+  const mark = path.join(temp, 'slow-list'), slow = (always) => `import fs from 'node:fs';\n${LATE_TEST}test('the list', { timeout: 1000 }, async () => { const first = !fs.existsSync(${JSON.stringify(mark)}); fs.writeFileSync(${JSON.stringify(mark)}, ''); if (first || ${always}) await new Promise((go) => setTimeout(go, 2500)); assert.ok(late(11)); });\n`;
+  const dir = newRepo({ files: NODE }); write(dir, 'tests/slow.test.js', slow(false)); sh(dir, 'add', '.'); lateAfter(dir, 9);
+  await checked(dir, 0, /check: passed[^]*1 test\(s\) hit their time limit beside the others and passed alone: the list/);
+  commit(dir, 'tests/slow.test.js', slow(true)); await checked(dir, 1, /check: FAILED[^]*the list\n[^\n]*timed out/);
 });
 test('a test that is red in the same way before the change is named and does not block; one that is red only here blocks', async () => {
   const old = LATE_TEST + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", dir = newRepo({ files: { ...NODE, 'tests/old.test.js': old } }), result = () => openPoints(dir).some((p) => p.id === 'check');
@@ -356,6 +374,15 @@ test('an Arabic page goes from right to left, and its code, JSON and numbers sta
 ` + PLAN_AR);
   for (const part of ['<html dir="rtl">', '<li dir="rtl">نقطة الاتصال (<bdi dir="ltr">endpoint</bdi>): <code>POST /api/loans</code><ul>', '<li><code>Page.tsx</code></li>', '<td>14</td>',
     '<pre dir="ltr">// <bdi>الطلب كما يصل</bdi>\n{ &#34;names&#34;: [&#34;<bdi>علي</bdi>&#34;, &#34;<bdi>سعد</bdi>&#34;] }</pre>']) assert.ok(html.includes(part), part + '\n' + html);
+});
+test('review tech keeps a technical plan only with real files and decisions for each side, one page', async () => {
+  const dir = newRepo({ files: { 'api/Late.cs': 'x', 'web/Loans.tsx': 'x' }, commit: true }), side = (name, f) => `## ${name}\n\n- **نحسب التأخير** \`${f}\`\n\n| القرار | ليش | البديل |\n|---|---|---|\n| **نقرأ مباشرة** \`MySQL\` | تتغير | ردس: حالة قديمة |\n\n`;
+  const plan = `# القروض المتأخرة \`TICKET-7\`\n\nيرى الموظف القرض المتأخر.\n\n## الاتصال\n\n\`GET /api/loans\`\n\n| الفرونت يرسل | | الباك يرجّع | |\n|---|---|---|---|\n| \`day\` | اليوم | \`late\` | متأخر |\n\n${side('باك اند', 'Late.cs')}${side('فرونت اند', 'Loans.tsx')}`;
+  await reviewed(dir, /^# <what the task does[^]*## باك اند[^]*Nothing is invented/, 'tech');
+  const link = /file:\S+tech\.html/.exec(await says(review(dir, 'tech', file(plan)), /^Kept\. /, 0))[0], html = fs.readFileSync(new URL(link), 'utf8');
+  assert.match(html, /<html dir="rtl">[^]*font-family: Plex[^]*<title>القروض المتأخرة TICKET-7<\/title>[^]*<strong>نقرأ مباشرة<\/strong> <code>MySQL<\/code>/); assert.doesNotMatch(html, /\{font:/);
+  for (const [from, to, wanted] of [['`Late.cs`', '`Lost.cs`', /باك اند: the project has no Lost\.cs/], ['`GET /api/loans`', 'a request', /no request between them/], ['| ردس: حالة قديمة |\n', '| |\n', /its decisions[^\n]*Not so: \| \*\*نقرأ/], ['اليوم', 'http://localhost:3000', /local address/]]) { assert.ok(plan.includes(from), from); await says(review(dir, 'tech', file(plan.replace(from, to))), wanted, 2); }
+  await says(review(dir, 'tech', file(plan.replace('`Late.cs`', '`Lost.cs` (جديد)'))), /^Kept/, 0);
 });
 test('review plan names all that the form lacks', async () => {
   const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],

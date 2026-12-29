@@ -51,6 +51,12 @@ test('check runs there on exactly the committed code, and its result counts here
   assert.equal(fs.readdirSync(work + '/tools').length, 1, 'the tools go there once');
   assert.deepEqual(fs.readdirSync(work + '/runs').filter((f) => f.endsWith('.json')), []);
 });
+test('a second check there knows what the first one found, in another copy of the code too', async () => {
+  const { dir, work, tool } = twoPcs(Object.fromEntries(Object.entries(PROJECT).map(([name, text]) => ['a/' + name, text])));
+  commit(dir, 'a/late.js', PROJECT['late.js'].replace('10', '9')); lateAfter(dir, 20);
+  await says(tool('check'), /check: FAILED[^]*the 11th is late/, 1); fs.renameSync(work + '/code', work + '/old');
+  await says(tool('check'), /check: FAILED[^]*the 11th is late[^]*1 command\(s\) passed before on this same code and did not run again/, 1);
+});
 test('prove runs there, beside a check, and no quote of the rule is lost on the way', async () => {
   const { tool } = twoPcs();
   const proven = tool('prove', ['access', '--wide', 'late.js:3', '--with', '  return "%PATH%" === \'a "b" ^& c\';', 'late.js:2', '--with', '/* no guard */ if (d === null) return true;']);
@@ -261,7 +267,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
     wait({ page: port }, null, refused('/gone', 'it answers 404'), roles, student('/gone', 'Loans')),
     wait({ page: port }, null, refused('/empty', 'the words "Loans" are not on it\\. It is empty'), roles, student('/empty', 'Loans')),
     wait({ page: port }, null, refused('/moved', 'it leads to /loans'), roles, student('/moved', 'Loans of today')),
-    wait({ page: port }, null, refused('/loans', 'the words "Library" stand on a page that does not exist too'), roles, student('/loans', 'Library')),
+    wait({ page: port }, null, refused('/loans', 'the words "Library" stand on a page that does not exist too, [^\n]*Only this page says: Library Loans of today'), roles, student('/loans', 'Library')),
     wait({ server: port }, { at: port + '/docs', ...login }, opens('/docs')),
     wait({ server: port }, { at: port + '/docs' }, /No link: port \d+\/docs: it answers 401\./),
     wait({ server: port }, { at: port + '/empty' }, /No link: port \d+\/empty: it shows nothing that a person can read\./),

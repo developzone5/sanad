@@ -2,7 +2,7 @@
 
 export function resultOf({ text, code, cmd }) {
   const TOTALS =
-      /^(?:\s*Tests:?\s+\d.*|=*\s*\d+ (?:passed|failed|skipped|errors?)\b.*\bin [\d.]+.*|# (?:pass|fail|skipped|todo) \d+| *(?:Passed|Failed|Skipped): +\d+|(?:Passed|Failed|Skipped)! .*|Ran \d+ tests? in .*|(?:OK|FAILED) \(.*\)|test result: .*|\s+\d+ (?:passing|failing|pending)\b.*)\s*$/gm,
+      /^(?:\s*Tests:?\s+\d.*|=*\s*\d+ (?:passed|failed|skipped|errors?)\b.*\bin [\d.]+.*|# (?:pass|fail|cancelled|skipped|todo) \d+| *(?:Passed|Failed|Skipped): +\d+|(?:Passed|Failed|Skipped)! .*|Ran \d+ tests? in .*|(?:OK|FAILED) \(.*\)|test result: .*|\s+\d+ (?:passing|failing|pending)\b.*)\s*$/gm,
     totals = (text.match(TOTALS) ?? []).join('\n');
   const count = (words, from = totals) =>
     [...from.matchAll(new RegExp(`(\\d+) (?:${words})|(?:${words})[:=]? *(\\d+)`, 'gi'))].reduce((n, m) => n + Number(m[1] ?? m[2]), 0);
@@ -15,7 +15,7 @@ export function resultOf({ text, code, cmd }) {
     skips = [...text.matchAll(SKIPPED)].map((m) => (m[1] ?? m[2] ?? m[3] ?? m[5] ?? m[4] + reasonOf(m[4])).trim()),
     skipped = [...new Set(skips)];
   let n = count('skipped|todo|pending|ignored'),
-    failed = count('failed|fail'),
+    failed = count('failed|fail|cancelled'), // node cancels a test at its time limit
     ran = count('passed|pass|ran') + failed;
   if (!ran) {
     // Go names each test. Others say how many there were, and then how many of them went wrong: the last such line counts.
