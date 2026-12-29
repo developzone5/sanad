@@ -141,8 +141,8 @@ async function wrongPage({ path: at, shows }, others) {
 }
 
 /**
- * The app counts as started when the sign-in of each role through its page worked. Only a page that was opened here in its role,
- * with the words that only it shows, is given as a link. It is kept for the hand-over, with the code that it was opened on.
+ * The app counts as started when each sign-in through its page worked. Only a page that was opened here in its role, with the words
+ * that only it shows, is given as a link. It is kept, with the code that it was opened on.
  */
 export async function ready(ports, docs, tree, wanted = []) {
   const none = (why) => console.log(`No link: ${lib.noLink(why)}.`),
@@ -156,11 +156,13 @@ export async function ready(ports, docs, tree, wanted = []) {
     unknown = wanted.find(({ role }) => role !== '-' && !names.includes(role));
   if (unknown) throw new Error(`no role ${unknown.role}. There are: ${['-', ...names].join(', ')}`);
   if (wanted.length && !ports.page) throw new Error('the start file names no port with the name page');
+  const entered = [];
   let code = 0;
   for (const role of [...names, '-']) {
     const mine = wanted.filter((it) => it.role === role);
-    if (role === '-' && !mine.length) continue;
+    if (!mine.length && (role === '-' || wanted.length)) continue; // other tickets have accounts too
     await enter(role === '-' ? '' : role);
+    if (role !== '-') entered.push(role);
     if (!mine.length) continue;
     const door = role === '-' ? '' : began,
       others = [];
@@ -183,10 +185,9 @@ export async function ready(ports, docs, tree, wanted = []) {
     else pages.push({ role: docs.username ?? '', link, door: '' });
   }
   await close();
-  const works = names.length ? `The sign-in as ${names.join(', ')} works. ` : '';
+  const works = entered.length ? `The sign-in as ${entered.join(', ')} works. ` : '';
   if (ports.page || pages.length) console.log(`${works}For an example on a page: import { open, close } from '${import.meta.url}'`);
   if (ports.page && !wanted.length) none('name the pages that changed: app wait <role> <path> "<words that only this page shows>"');
-  // One wrong page, and none is kept: the hand-over needs them all.
   if (pages.length && !code)
     lib.writeJson(lib.openedFile(top), {
       tree,

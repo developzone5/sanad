@@ -1,5 +1,5 @@
-// ci.mjs: which test files the CI of a project really runs for a pull request into one base. It reads the GitHub workflows that start
-// for it, and the scripts behind their commands. What it cannot read for certain counts as "CI does not run it": then check runs it.
+// ci.mjs: which test files the CI really runs for a pull request into one base, from the GitHub workflows and the scripts behind them.
+// What it cannot read for certain counts as "CI does not run it": then check runs it.
 import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, JS, READS } from './lib.mjs';
@@ -310,7 +310,7 @@ function scriptsOf({ cmd, cwd }, repo) {
   const rest = [...args, ...words.filter((w) => w !== '--')].join(' ');
   return homes.flatMap((home) => {
     const script = pkg(home).scripts?.[name];
-    // A name that is no script is a program of the packages, as in `yarn vitest run`.
+    // No script: a program of the packages, as in `yarn vitest run`.
     if (!script)
       return /^(?:yarn|pnpm|bun)$/.test(tool) && name
         ? [{ cmd: tool === 'bun' && name === 'test' ? `bun-test ${rest}` : `${name} ${rest}`, cwd: home }]
@@ -319,8 +319,8 @@ function scriptsOf({ cmd, cwd }, repo) {
   });
 }
 /**
- * `docker compose run <service> <command>`: the command, in the folder that the service gets its code from. The workflow names only the
- * service: what it runs stands in the compose file, or in its Dockerfile. `repo.settings` collects what the service sets for its tests.
+ * `docker compose run <service> <command>`: the command, in the folder that the service gets its code from. What it runs
+ * stands in the compose file, or in its Dockerfile. `repo.settings` collects what the service sets for its tests.
  */
 function serviceOf({ cmd, cwd }, repo) {
   const [, options, act, after] = /^docker[- ]compose\s+(.*?)\b(run|exec|up)\s+(.*)$/s.exec(cmd) ?? [];
@@ -364,7 +364,7 @@ function serviceOf({ cmd, cwd }, repo) {
   return [{ cmd: asked, cwd: near(path.posix.join(from, deeper) + '/').replace(/^\.\//, '') }];
 }
 
-/** The test tools: the files that each runs, its options that leave no test out, and those of them that take a word. */
+/** The test tools: the files that each runs, and its options that leave no test out. */
 const TOOLS = {
     vitest: [
       JS,

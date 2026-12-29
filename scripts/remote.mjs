@@ -49,7 +49,6 @@ function ssh(to, command, { input, job, answer, options = [], signal, show, unti
   line.stdin.on('error', () => {});
   if (job) line.stdin.write(JSON.stringify(job) + '\n');
   else line.stdin.end(input);
-  // A line that broke looks open from there. So this PC says often that it is still here.
   const beat = job && setInterval(() => line.stdin.writable && line.stdin.write('\n'), BEAT);
   until?.(() => line.stdin.end());
   return new Promise((done) => line.on('error', () => done('')).on('close', () => done(said))).finally(() => clearInterval(beat));
@@ -169,7 +168,12 @@ export async function elsewhere(kind, args, more = {}) {
     if (kind !== 'run') Object.assign(process.env, lib.appOf(top)?.tests);
     const to = await reach(top);
     if (!to) return null;
-    if (kind !== 'run' && lib.dirty(top).length) throw new Error('not everything is committed');
+    const loose = kind === 'run' ? [] : lib.dirty(top);
+    if (loose.length) {
+      const files = loose.slice(0, 5).map((line) => line.slice(3));
+      console.log(`${kind}: nothing ran. The second PC takes only a commit. Commit first, all become one later: ${files.join(', ')}`);
+      return 2;
+    }
     const { here, why, less } = kind === 'run' ? {} : await choose(top, to.room, more.fits);
     if (here) throw new Error(here);
     const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*']).match(/\w+$/gm);
@@ -290,7 +294,7 @@ async function there() {
     headOf = (folder) => lib.textOf(folder + '/.git/HEAD').trim(), // no branch is ever checked out here
     /** It runs, with its accounts and its data, on the code that lies in its folder now. */
     isReady = (r) => !r.first && !!headOf(r.code) && appIn(r.code)?.commit === headOf(r.code);
-  /** The work folder for this job. None: it waits, because this task uses all that others leave for another commit. */
+  /** The work folder for this job. None: it waits. */
   const folderFor = (jobs) => {
     const mine = jobs.filter((r) => r.owner === owner),
       without = (some) => places.filter((place) => !some.some((r) => r.code === place)),
@@ -369,7 +373,6 @@ async function there() {
     const makers = before.filter((r) => r.code === code && r.first).map((r) => r.pid);
     while (await alone(() => others().some((r) => r.first && makers.includes(r.pid)))) await sleep(500);
     job.shared = (await alone(mine)).some((r) => !r.first && r.code === code && r.kind !== 'run');
-    // All work folders take their commits from the one repository, so nothing is sent twice.
     const commits = home + '/commits.git',
       sent = code + '.bundle';
     await tell({ known: git(commits, ['for-each-ref', '--format=%(objectname)']).split('\n') });
@@ -597,7 +600,6 @@ function fillOf(args, top) {
     inside = path.relative(top, path.resolve(file)).replaceAll('\\', '/'), // a file of the project is the same one in each of its folders
     place = hash(/^\.\.|^\/|:/.test(inside) ? path.resolve(file) : inside),
     it = { always, service, name: plain === base ? base : `${hash(base)}-${plain}`, place, text };
-  // The corrected file of a later task lies elsewhere, and so does another file with the same name.
   if (!args.includes('--instead') && lib.isTaken(top, it))
     throw new Error(
       `nothing is filled in: other data is kept as ${base}, from another folder. This is the corrected file: add --instead. It is something else: give the file another name`,

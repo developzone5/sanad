@@ -197,7 +197,6 @@ function node(plan, dir, files) {
   const code = plan.tracked.filter((f) => f.startsWith(dir) && JS.test(f) && !E2E.test(f)),
     seen = new Set(files);
   for (let wave = files; wave.length;) {
-    // who imports it, who imports that, and so on
     const from = any(
       wave.map((f) => (stem(f) === 'index' ? path.posix.basename(dirOf(f)) : stem(f))),
       '["\'`/]',
@@ -441,8 +440,7 @@ async function lateAgain(top, jobs, reports) {
 }
 /**
  * The names of the failed tests, for each job, that fail in the same way on the commit that the branch began on. They run there in a
- * copy that also has what git ignores. A lost connection excuses nothing: it says nothing about the code. `proven`: those that a check
- * of this code found already. They do not run again, and new ones are added.
+ * copy that also has what git ignores. A lost connection excuses nothing. `proven`: what a check of this code found already.
  */
 async function redBefore(top, sha, jobs, ignored, proven) {
   const same = (one) => one.why.replace(/\(?\d+(?:\.\d+)? ?m?s\)?|0x[0-9a-f]+|[0-9a-f]{8}-[0-9a-f-]{27}|(?:\w:)?[\\/]\S+/gi, ''),
@@ -483,7 +481,7 @@ const isBig = (top, f) => lib.attempt(() => fs.statSync(path.join(top, f)).size,
 /** The files of the tests that failed. */
 const redFiles = ({ files = [], text }) =>
   failuresOf(text).flatMap((it) => files.filter((f) => f.endsWith(it.file) || it.file.replaceAll('\\', '/').endsWith(f)));
-/** Does a test, or a file that it names, use this ignored thing: a big file, or a folder with code, maybe made from this change? */
+/** Does a test, or a file that it names, use this ignored thing: a big file, or a folder with code? */
 function unknownTo(tests, top, f) {
   const code = () => lib.linesOf(top, ['ls-files', '-o', '-i', '--exclude-standard', '--', f]).some(isCode);
   if (f.endsWith('/') ? !code() : !isBig(top, f)) return false;
@@ -591,9 +589,7 @@ async function main(args) {
   const base = lib.baseOf(top),
     loose = dirty(top),
     parts = own.partsOf(top);
-  // What a passed check saw needs no second run, but it did not see commands that were kept later.
-  // What is said about the change still looks at the whole branch.
-  // Nor did it see what CI leaves out for another base.
+  // What a passed check saw needs no second run. It saw no commands that were kept later, and not what CI leaves out for another base.
   const into = lib.intoOf(top),
     passed = lib.lastPassed(top, base.sha),
     seenOn = (code) => {
@@ -620,7 +616,7 @@ async function main(args) {
     return 2;
   }
 
-  // A command that passed on exactly this code does not run again. A build does, for the tests that stand on it.
+  // What passed on exactly this code does not run again. A build does, for its tests.
   const idOf = (j) => `${j.name}: ${j.cmd.replaceAll(path.join(top), '')}`,
     isGreen = (j) => Object.hasOwn(green, idOf(j)),
     kept = plan.lanes.flat().filter(isGreen),

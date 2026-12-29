@@ -118,7 +118,7 @@ test('a second check runs only what changed since the last passed one, and still
   sh(dir, 'commit', '-q', '--amend', '--allow-empty', '-m', 'the same code'); sh(dir, 'reset', '-q', '--soft', 'main'); sh(dir, 'commit', '-qm', 'one commit');
   assert.ok(!openPoints(dir).some((p) => p.id === 'check'), 'one commit instead of many is the same code');
 });
-test('a change that very many tests name runs the nearest first, and leaves to CI only what CI runs', () => {
+test('a change that very many tests name runs the nearest first, the rest is for CI', () => {
   const files = { 'package.json': '{"scripts":{"test":"node --test"}}', 'src/box.js': 'x', 'src/box.test.js': "import './box.js'" };
   for (let i = 0; i < 70; i++) files[`src/page${i}.test.js`] = "import './box.js'";
   const { tests, plan } = jobs(newRepo({ files }), 'src/box.js');
@@ -153,7 +153,7 @@ test('a change of saved data needs a real database', async () => {
   commit(dir, 'late.js', NODE['late.js'] + 'export const q = (db) => db.$queryRaw`x`;\n');
   await says(check(dir), /no test against a real database ran/);
 });
-test('a failed check names the failed tests, ten at most, with what was expected and received, and the setting that a skipped one needs', async () => {
+test('a failed check names the failed tests, ten at most, and the setting that a skipped one needs', async () => {
   const dir = newRepo({ files: NODE }), red = Array.from({ length: 12 }, (_, i) => `test('case ${i + 1} instead of failing', () => assert.equal(late(11), 'no ${i + 1}'));\n`).join('');
   commit(dir, 'tests/late.test.js', `${LATE_TEST}test('it passes instead of failing', () => {});\n${red}test('on the database', { skip: !process.env.LATE_TEST_DB }, () => {});\n`);
   const out = await checked(dir, 1, /check: FAILED[^]*1 test\(s\) that cover the change were skipped:\n {4}on the database # SKIP\n {8}needs LATE_TEST_DB\. .* tests\(/);
@@ -170,7 +170,7 @@ test('the failed tests in the output of each tool: the name, the file, and the f
     ["---- late::the_11th stdout ----\nthread 'late' panicked at src/a.rs:5:9:\nassertion `left == right` failed\n  left: 3\n right: 4\n", 'late::the_11th', '', 'expected 4, received 3'],
   ]) assert.deepEqual(failuresOf(text).map((f) => [f.name, f.file, f.why]), [wanted], text);
 });
-test('a check that failed keeps what passed: the same code runs only the rest again, and compares nothing twice', async () => {
+test('a check that failed keeps what passed: the same code runs only the rest again', async () => {
   const log = path.join(temp, 'ran'), ok = log + '-ok', count = (name) => `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)}, '${name} ');\n${LATE_TEST}`, ran = () => { const names = fs.readFileSync(log, 'utf8').trim().split(' ').sort(); fs.rmSync(log); return names; };
   const files = { 'b/tests/old.test.js': count('old') + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", 'a/tests/late.test.js': count('a') + "test('late', () => {});\n" };
   for (const part of ['a', 'b']) for (const name of ['package.json', 'late.js']) files[`${part}/${name}`] = PROJECT[name];
@@ -178,13 +178,13 @@ test('a check that failed keeps what passed: the same code runs only the rest ag
   await checked(dir, 1, /it is ready[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/); assert.deepEqual(ran(), ['a', 'new', 'old', 'old']);
   fs.writeFileSync(ok, ''); await checked(dir, 0, /check: passed[^]* 3 test\(s\) ran[^]*1 command\(s\) passed before on this same code and did not run again[^]*the 12th is late/); assert.deepEqual(ran(), ['new', 'old']);
 });
-test('a test that hits its time limit runs once more, alone, and a slow one stays red', async () => {
+test('a test that hits its time limit runs once more, alone', async () => {
   const mark = path.join(temp, 'slow-list'), slow = (always) => `import fs from 'node:fs';\n${LATE_TEST}test('the list', { timeout: 1000 }, async () => { const first = !fs.existsSync(${JSON.stringify(mark)}); fs.writeFileSync(${JSON.stringify(mark)}, ''); if (first || ${always}) await new Promise((go) => setTimeout(go, 2500)); assert.ok(late(11)); });\n`;
   const dir = newRepo({ files: NODE }); write(dir, 'tests/slow.test.js', slow(false)); sh(dir, 'add', '.'); lateAfter(dir, 9);
   await checked(dir, 0, /check: passed[^]*1 test\(s\) hit their time limit beside the others and passed alone: the list/);
   commit(dir, 'tests/slow.test.js', slow(true)); await checked(dir, 1, /check: FAILED[^]*the list\n[^\n]*timed out/);
 });
-test('a test that is red in the same way before the change is named and does not block; one that is red only here blocks', async () => {
+test('a test that was red in the same way before blocks nothing', async () => {
   const old = LATE_TEST + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", dir = newRepo({ files: { ...NODE, 'tests/old.test.js': old } }), result = () => openPoints(dir).some((p) => p.id === 'check');
   lateAfter(dir, 9);
   await checked(dir, 0, /check: passed[^]*For the hand-over: 1 test\(s\) are red before this change too, in the same way on \w{8}: the 12th is late/); assert.equal(result(), false); assert.equal(sh(dir, 'worktree', 'list').split('\n').length, 1);
@@ -235,10 +235,11 @@ The reader extends a loan on day 11, and the page lets it through.
 1. **The page** sends day 11.
 ${codeOf('it asks')}2. ✘ **The service** compares 11 with 12.
 
-${codeOf('the days meet')}3. **The database** keeps a new date.
+${codeOf('The fault: the days meet')}3. **The database** keeps a new date.
 
 ## 3. The solution
-The service compares with the right day.
+**Why it went wrong:** wrong day.
+**How it is solved:** right day.
 
 \`a.js:1\`
 \`\`\`js
@@ -288,10 +289,11 @@ No link: طلب في المحادثة
 
 ## 2. رحلة الطلب في الكود
 1. ✘ **الخادم** يقارن اليوم بالعدد 12.
-${codeOf('هنا المقارنة')}2. **قاعدة البيانات** تحفظ الموعد.
+${codeOf('الخطأ: يقارن بيوم 12')}2. **قاعدة البيانات** تحفظ الموعد.
 
 ## 3. الحل
-الخادم يقارن باليوم الصحيح من الآن.
+**ليش صار:** المقارنة بيوم خاطئ.
+**كيف انحل:** باليوم الصحيح.
 
 \`a.js:1\`
 \`\`\`js
@@ -375,14 +377,14 @@ test('an Arabic page goes from right to left, and its code, JSON and numbers sta
   for (const part of ['<html dir="rtl">', '<li dir="rtl">نقطة الاتصال (<bdi dir="ltr">endpoint</bdi>): <code>POST /api/loans</code><ul>', '<li><code>Page.tsx</code></li>', '<td>14</td>',
     '<pre dir="ltr">// <bdi>الطلب كما يصل</bdi>\n{ &#34;names&#34;: [&#34;<bdi>علي</bdi>&#34;, &#34;<bdi>سعد</bdi>&#34;] }</pre>']) assert.ok(html.includes(part), part + '\n' + html);
 });
-test('review tech keeps a technical plan only with real files and decisions for each side, one page', async () => {
-  const dir = newRepo({ files: { 'api/Late.cs': 'x', 'web/Loans.tsx': 'x' }, commit: true }), side = (name, f) => `## ${name}\n\n- **نحسب التأخير** \`${f}\`\n\n| القرار | ليش | البديل |\n|---|---|---|\n| **نقرأ مباشرة** \`MySQL\` | تتغير | ردس: حالة قديمة |\n\n`;
-  const plan = `# القروض المتأخرة \`TICKET-7\`\n\nيرى الموظف القرض المتأخر.\n\n## الاتصال\n\n\`GET /api/loans\`\n\n| الفرونت يرسل | | الباك يرجّع | |\n|---|---|---|---|\n| \`day\` | اليوم | \`late\` | متأخر |\n\n${side('باك اند', 'Late.cs')}${side('فرونت اند', 'Loans.tsx')}`;
-  await reviewed(dir, /^# <what the task does[^]*## باك اند[^]*Nothing is invented/, 'tech');
-  const link = /file:\S+tech\.html/.exec(await says(review(dir, 'tech', file(plan)), /^Kept\. /, 0))[0], html = fs.readFileSync(new URL(link), 'utf8');
-  assert.match(html, /<html dir="rtl">[^]*font-family: Plex[^]*<title>القروض المتأخرة TICKET-7<\/title>[^]*<strong>نقرأ مباشرة<\/strong> <code>MySQL<\/code>/); assert.doesNotMatch(html, /\{font:/);
-  for (const [from, to, wanted] of [['`Late.cs`', '`Lost.cs`', /باك اند: the project has no Lost\.cs/], ['`GET /api/loans`', 'a request', /no request between them/], ['| ردس: حالة قديمة |\n', '| |\n', /its decisions[^\n]*Not so: \| \*\*نقرأ/], ['اليوم', 'http://localhost:3000', /local address/]]) { assert.ok(plan.includes(from), from); await says(review(dir, 'tech', file(plan.replace(from, to))), wanted, 2); }
-  await says(review(dir, 'tech', file(plan.replace('`Late.cs`', '`Lost.cs` (جديد)'))), /^Kept/, 0);
+test('review tech keeps only decisions, each whole and short, and files that exist', async () => {
+  const dir = newRepo({ files: { 'api/Late.cs': 'x', 'web/Loans.tsx': 'x' }, commit: true }), side = (name, f) => `## ${name}\n\n| القرار | نستخدم | بدل | ليش |\n|---|---|---|---|\n| القراءة | MySQL مباشرة | Redis | تتغير كل دقيقة |\n\n| | |\n|---|---|\n| \`${f}\` | يحسب اليوم |\n\n`;
+  const plan = `# خطة تقنية \`TICKET-7\`\n\n\`GET /api/loans\`\n\n| الفرونت يرسل | الباك يرجّع |\n|---|---|\n| \`day\` | \`late\` |\n\n${side('باك اند', 'Late.cs')}${side('فرونت اند', 'Loans.tsx')}`;
+  await reviewed(dir, /^# خطة تقنية[^]*## باك اند[^]*Nothing is invented/, 'tech');
+  const html = fs.readFileSync(new URL(/file:\S+tech\.html/.exec(await says(review(dir, 'tech', file(plan)), /^Kept: /, 0))[0]), 'utf8');
+  assert.match(html, /<title>خطة تقنية TICKET-7<\/title>[^]*<h2><span class="side back">باك اند<\/span><\/h2>[^]*<b class="good"[^>]*>[^\n]*MySQL[^\n]*<b[^>]*>Redis/);
+  for (const [from, to, wanted] of [['`Late.cs`', '`Lost.cs`', /باك اند: the project has no Lost\.cs/], ['`GET /api/loans`', 'a request', /no request between them/], ['Redis', '', /its decisions[^\n]*Not so: القراءة/], ['Redis', 'x'.repeat(41), /its decisions/], ['اليوم', 'http://localhost:3000', /local address/]]) { assert.ok(plan.includes(from), from); await says(review(dir, 'tech', file(plan.replace(from, to))), wanted, 2); }
+  await says(review(dir, 'tech', file(plan.replace('`Late.cs` | ', '`Lost.cs` | جديد: '))), /^Kept/, 0); for (const [d, wanted] of [[newRepo(), /Both sides change[^\n]* tech\nKept/], [dir, /^Kept/]]) await says(review(d, 'plan', file(PLAN.replace('back-end: the rule', 'front-end, back-end: all'))), wanted, 0);
 });
 test('review plan names all that the form lacks', async () => {
   const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
@@ -402,7 +404,7 @@ test('a reader reads the first plan once, and what it misses goes into the plan'
   await says(read('4 | missing: why was it 12?', 'word | cache | part 1'), /Kept/, 0);
   assert.doesNotMatch(await reviewed(dir, /could not answer all[^]*- 4 \| missing: why was it 12\?\n- word \| cache/, 'show'), /file:/);
   await says(review(dir, 'plan', file(plan)), /nothing changed, and the reader could not answer: 4/, 2);
-  await reviewed(dir, /Its page: file:\S+plan\.html\nNow give the developer this link/, 'plan', file(plan + 'It was 12 by mistake.')); const { planned } = readJson(gateFile(dir));
+  await reviewed(dir, /Its page: file:\S+plan\.html\nNow end[^\n]*as soon as/, 'plan', file(plan + 'It was 12 by mistake.')); writeJson(openedFile(dir), { tree: treeOf(dir), links: ['L'] }); await reviewed(dir, /first\*\*: L, the login/, 'show'); const { planned } = readJson(gateFile(dir));
   await reviewed(dir, /Its page: file:\S+\n$/, 'plan', file(plan + 'As they said.')); assert.equal(readJson(gateFile(dir)).planned, planned);
 });
 test('a result that only a programmer reads is sent back, and the form has Arabic words', async () => {
@@ -422,7 +424,7 @@ test('a Latin word or a date turns nothing around it in an Arabic line', async (
 test('the page and its parts', async () => {
   const [en, ar] = await Promise.all([keptPage('# Late\n' + PLAN), keptPage('# التأخر\n' + PLAN_AR)]), [open, ...folded] = en.split('<details'); assert.equal(folded.length, 1);
   for (const part of ['<section class="p1"><h2 dir="ltr">1. The problem</h2><p class="lead" dir="ltr">', '<td><b class="bad"><code>new</code></b><i>(too late)</i></td><td><b dir="ltr">A</b><b class="bad" dir="ltr">B</b></td>', '<td><b class="good" dir="ltr">refused</b></td>', '<strong>The cause:</strong> The server',
-    '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div><span dir="ltr">the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr"><i class="k">if</i> <i class="b0">(</i>day &#62; <i class="n">10</i><i class="b0">)</i> <i class="b0">{</i></code>',
+    '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div class="bad"><span dir="ltr">The fault: the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr"><i class="k">if</i> <i class="b0">(</i>day &#62; <i class="n">10</i><i class="b0">)</i> <i class="b0">{</i></code>',
     '<section class="ask"><h2 dir="ltr">4.', '<strong>My advice:</strong> Yes', '<strong>If yes:</strong> The', '<strong>If no:</strong> The', '<strong>Where it is said:</strong> nothing', '<div class="good"><span dir="ltr">the 10th</span>', '<strong>You should see:</strong> a refusal', 'class="p6"']) assert.ok(open.includes(part), part + '\n' + open);
   assert.doesNotMatch(open, /[★✔§✘]/); assert.ok(folded[0].startsWith(' class="check"><summary><h2 dir="ltr">What Sanad checks</h2><span>Examples: 2. You can skip this.</span></summary>'), folded[0]); assert.ok(folded[0].includes('<tr class="try "><td>E1</td>'), folded[0]);
   const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** قول المهمة.\n✔ إن قلت نعم: موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. ', asked = await keptPage('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('\n## 5. ', q));
@@ -562,11 +564,11 @@ test('the gate at the end names all that is missing at once; a whole part passes
   const dir = newRepo({ files: NODE, commit: true }), push = async (kind, wanted, talk = []) => { const r = await guard('git push -u origin fix/a', { cwd: dir, transcript: said(dir, talk) }); assert.equal(r.kind, kind, r.text); assert.match(r.text, wanted); };
   const opened = () => writeJson(openedFile(dir), { tree: treeOf(dir), links: ['http://localhost:4100/loans'], accounts: ['student'], pages: [{ role: 'student', link: 'http://localhost:4100/loans', door: 'http://localhost:4100/login' }] }), done = (text, wanted, code) => says(review(dir, 'done', file(text)), wanted, code);
   await review(dir, 'plan', planOf('# Late')); await review(dir, 'brief'); await review(dir, 'add', 'one', file('Small | late.js:1 | a | b\nSmall | late.js:2 | c | d')); await review(dir, 'add', 'two', file(CHECKED + 'No faults')); opened();
-  await done('| E1 | |\nTry http://localhost:4100/admin', /Missing:\n- no check[^\n]*\n- the second read[^\n]*\n- E1, E2: [^\n]*\n- 1, 2: the notes[^\n]*\n- a\.js: the code[^\n]*\n- the list "Closed"[^\n]*\n- the list "Left"[^\n]*\n- http:\/\/localhost:4100\/admin goes out[^\n]*\n- http:\/\/localhost:4100\/loans: the link[^\n]*\n- student: the account[^\n]*\n- the steps: [^\n]*\n$/, 2); await done('| `a.js` | `one` | |\n✔\n\n### x\n```js change\n+ mine\n```', /\n- a\.js: the code from start to end, [^\n]*\n- the list "Closed"[^\n]*\n- the list "Left"[^\n]*\n- a code block named change goes out/, 2);
+  await done('| E1 | |\nTry http://localhost:4100/admin', /Missing:\n- no check[^\n]*\n- the second read[^\n]*\n- E1, E2: [^\n]*\n- 1, 2: the notes[^\n]*\n- a\.js: the code[^\n]*\n- the list "Closed"[^\n]*\n- the list "Left"[^\n]*\n- http:\/\/localhost:4100\/admin goes out[^\n]*\n- http:\/\/localhost:4100\/loans: the link[^\n]*\n- student: the account[^\n]*\n- the steps of student: [^\n]*\n$/, 2); await done('| `a.js` | `one` | |\n✔\n\n### x\n```js change\n+ mine\n```', /\n- a\.js: the code from start to end, [^\n]*\n- the list "Closed"[^\n]*\n- the list "Left"[^\n]*\n- a code block named change goes out/, 2);
   passed(dir); await push('deny', /Not yet:\n1\. the hand-over did not pass its gate[^\n]*What was done[^\n]*done <file>[^\n]*$/);
   writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true, notes: [1, 2].map((id) => ({ id, text: 'Small | late.js:1 | a | b' })) });
-  const part = '## ما تم\n| E1 | ✔ مقبول |\n| E2 | ✘ لم يُجرَّب: لا توجد ساعة |\n| 1، 2 | الاسم | غير واضح | اسم جديد | late.js:1 |\n', way = 'http://localhost:4100/loans (student, try), http://localhost:4100/login.\n| 1 | اضغط | تظهر القائمة |\n### ملاحظات\nلا شيء\n### الكود\n| الملف | قبل | الآن |\n|---|---|---|\n| `a.js` | `one` | `two` |\n\n✔ كل ما طُلب\n\n✘ لا شيء';
-  await done(part.replace('✔ مقبول', '✔ 200 وnull'), /- E1: the result says only what the code answers/, 2); await done(part, /Missing:\n- a\.js:[^]*\n- http:\/\/localhost:4100\/loans: the link/, 2); await done(part + way + '\n| 2 | a | b |\n| 3 | a | b |\n| 4 | a | b |', /4 steps are too many: three at most/, 2);
+  const part = '## ما تم\n| E1 | ✔ مقبول |\n| E2 | ✘ لم يُجرَّب: لا توجد ساعة |\n| 1، 2 | الاسم | غير واضح | اسم جديد | late.js:1 |\n', way = 'http://localhost:4100/loans (student, try), http://localhost:4100/login.\n| 1 | student: اضغط | فارغة | تظهر القائمة |\n### ملاحظات\nلا شيء\n### الكود\n| الملف | قبل | الآن |\n|---|---|---|\n| `a.js` | `one` | `two` |\n\n✔ كل ما طُلب\n\n✘ لا شيء';
+  await done(part.replace('✔ مقبول', '✔ 200 وnull'), /- E1: the result says only what the code answers/, 2); await done(part, /Missing:\n- a\.js:[^]*\n- http:\/\/localhost:4100\/loans: the link/, 2); await done(part + way + '\n| 2 | a | b | c |\n| 3 | a | b | c |\n| 4 | a | b | c |', /4 steps are too many: three at most/, 2);
   const link = /Its page: (\S+)/.exec(await done(part + way, /hand-over is complete\.\n[^]*End your turn now\.[^]*- student: http:\/\/localhost:4100\/loans \(sign in at http:\/\/localhost:4100\/login\)[^]*its last line: Write push when you have tried it\.\s*$/, 0))[1], html = fs.readFileSync(new URL(link), 'utf8');
   assert.ok(html.indexOf('>1. ') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('>2. '), html);
   const [shown, ...folded] = html.split(/<details(?: class="check".*?)?>/); assert.match(shown, /4100\/loans/); assert.match(html, /class="check" open>[^]*<span>Passed: 1\/2<\/span>[^]*<tr class="try good"><td>E1<\/td><td>9<\/td><td>0<small dir="rtl">مقبول<\/small><\/td><\/tr><tr class="try bad"/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time', 'What Sanad checks']);

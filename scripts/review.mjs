@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { changedSince, isCode, isTest, PROSE, sameKind } from './check.mjs';
-import { cellsOf, explained, isArabic, pageOf, partOf } from './html.mjs';
+import { cellsOf, explained, isArabic, isBoth, pageOf, partOf } from './html.mjs';
 import * as lib from './lib.mjs';
 import { claim } from './room.mjs';
 import { stamp, timePart } from './time.mjs';
@@ -58,7 +58,7 @@ const keep = (text, to) => {
 const writePage = (name, text, ...pictures) => {
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(`${folder}/${name}.md`, text + '\n');
-  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, name === 'tech' ? name : 'page', ...pictures));
+  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, name === 'tech', ...pictures));
   return pathToFileURL(`${folder}/${name}.html`).href;
 };
 const promptOf = (name) => textOf(`${lib.ROOT}/agents/reviewer-${name}.md`).replace(/^---[^]*?\n---\s+/, '');
@@ -285,7 +285,7 @@ function show() {
   if (waits && gaps.length)
     return say(`The reader could not answer all. Put each answer into its place in the plan, and keep it again:\n- ${gaps.join('\n- ')}`);
   if (!pr) say(textOf(planFile) ? 'The plan of this branch: ' + planPlaces : 'No plan is kept for this branch yet.');
-  if (waits) return say(GIVE);
+  if (waits) return say(give());
   const checks = !review || review.reads.some((r) => r.who === 'again') ? [] : checksOf();
   if (checks.length) say('What decides, and who still gets past it:\n- ' + checks.join('\n- '));
   for (const n of open)
@@ -482,6 +482,7 @@ function lacksOf(text) {
     stops.length > 1 && stops.length < 8 && stops.filter((i) => /^\S+\s+✘/u.test(way[i])).length === 1,
     'its form: 2 to 7 numbered stops, and `✘` at exactly one',
   );
+  need(2, some(2, /(?:The fault|الخطأ):/i), 'the wrong line, with the comment `The fault: ...` (الخطأ:)');
   const shown = [1, 2, 4].flatMap((i) => codeIn(parts[i])),
     changes = (n) => codeIn(parts[n - 1]).filter(({ name, code }) => name && code.some((line) => /^\s*[+-]\s/.test(line))).length,
     silent = shown.flatMap(({ code }) => code).filter((line) => !explained(line, arabic).why);
@@ -501,7 +502,11 @@ function lacksOf(text) {
   const answers = rowsOf(3)
     .filter((cells) => cells.length === 2 && isFull(cells))
     .map(String);
-  need(3, parts[2].some(isSentence), 'the solution in one plain sentence');
+  need(
+    3,
+    some(3, /^\W*(?:Why|ليش|لماذا)[^:|]*:.*\p{L}{2}/iu) && some(3, /^\W*(?:How|كيف)[^:|]*:.*\p{L}{2}/iu),
+    'the two lines: **Why it went wrong:** (ليش صار), **How it is solved:** (كيف انحل)',
+  );
   need(3, changes(3), 'the change: `<file>:<line>`, and a block with + before each new line');
   need(
     3,
@@ -530,7 +535,12 @@ function lacksOf(text) {
 }
 
 const READER = `Start the helper sanad:reader in the background with this message: "Read ${planFile} and nothing else. Hand in with: ${me} read". Then run: ${me} show`,
-  GIVE = 'Now give the developer this link, the short version and your questions, and end your turn. No commit passes before they answer';
+  /** Who saw the fault in the app understands the plan. So that comes first. */
+  give = () => {
+    const { tree, links } = readJson(lib.openedFile(top)) ?? {},
+      seen = tree === lib.treeOf(top) && links?.join(' ');
+    return `Now end your turn with: ${seen ? `**See it first**: ${seen}, the login, the clicks, the fault they see there` : '**See it first**, as soon as the runner opened the page of the fault'}; then this link, the short version, your questions. No commit passes before they answer`;
+  };
 function plan(from, ticket) {
   const text = given(from),
     { gaps, planned } = readJson(gateFile) ?? {},
@@ -553,43 +563,40 @@ function plan(from, ticket) {
     gaps: gaps && [],
   });
   writePage('plan', text, path.dirname(from));
-  say(gaps ? `Kept: ${planPlaces}${gaps.length ? '\n' + GIVE : ''}` : `Kept: ${planFile}\nNobody gets its page yet. ${READER}`);
+  if (isBoth(text.split('\n')) && !fs.existsSync(folder + '/tech.md'))
+    say(`Both sides change: make the technical plan too, and give both links: ${me} tech`);
+  say(gaps ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}` : `Kept: ${planFile}\nNobody gets its page yet. ${READER}`);
 }
-/** The technical plan: one page on which the front-end and the back-end agree before they build. */
+/** The technical plan: on it both sides agree before they build. It holds decisions, no story. */
 function tech(from) {
   if (!from) return say(textOf(lib.ROOT + '/tech.md'));
   const text = given(from),
-    parts = text.split(/^(?=## )/m),
-    [head, ...rest] = parts,
-    sides = rest.filter((part) => /^## .*(?:front|back|فرونت|باك) ?-?(?:end|اند)/i.test(part)),
-    tables = (part) => part.split('\n').filter((line) => /^\s*\|/.test(line) && !/^[\s:|-]*$/.test(line)),
+    sides = text.split(/^(?=## )/m).filter((part) => /^## .*(?:front|back|فرونت|باك) ?-?(?:end|اند)/i.test(part)),
     tracked = list(['ls-files']),
     isThere = (f) => tracked.some((it) => it === f || it.endsWith('/' + f)),
     faults = LOCAL.test(text) ? ['it holds a local address. Take it out'] : [];
-  if (!/^# .*\p{L}{2}.*\n+.*\p{L}{2}/u.test(head))
-    faults.push('it begins with # <what the task does>, and below it one sentence: what a person can do then');
-  if (!sides.length) faults.push('it has no part of a side: ## back-end or ## front-end (## باك اند، ## فرونت اند)');
+  if (!sides.length) faults.push('it has no side: ## back-end or ## front-end (## باك اند، ## فرونت اند)');
   if (sides.length > 1 && !/^`(?:GET|POST|PUT|PATCH|DELETE|WS) \S+`\s*$/m.test(text))
-    faults.push('two sides, and no request between them stands in it: a line `GET /path`, below it the table of what goes and what comes');
+    faults.push('two sides, and no request between them: a line `GET /path`, below it the table of what goes and what comes');
   for (const part of sides) {
     const name = part.split('\n')[0].slice(3),
-      jobs = part.split('\n').filter((line) => /^- /.test(line)),
-      bare = tables(part)
-        .slice(1)
-        .filter((line) => cellsOf(line).length !== 3 || !isFull(cellsOf(line)) || !/^\*\*.+\*\* `.+`$/.test(cellsOf(line)[0])),
-      lost = jobs.flatMap((line) =>
-        /new|جديد/i.test(line) ? [] : [...line.matchAll(/`([^`\s]+\.\w+)`/g)].map((m) => m[1]).filter((f) => !isThere(f)),
-      );
-    if (!jobs.length || jobs.some((line) => !/^- \*\*.+\*\* .*`[^`]+`/.test(line)))
-      faults.push(`${name}: its jobs, each a line - **what it does** \`<file>\``);
-    if (tables(part).length < 2 || bare.length)
+      rows = part
+        .split('\n')
+        .filter((line) => /^\s*\|/.test(line) && !/^[\s:|-]*$/.test(line))
+        .map(cellsOf),
+      files = rows.filter((c) => c.length === 2),
+      chosen = rows.filter((c) => c.length === 4).slice(1),
+      lost = files.flatMap((c) => (/new|جديد/i.test(c[1]) ? [] : [c[0].replace(/`/g, '')])).filter((f) => !isThere(f)),
+      bad = chosen.find((c) => !isFull(c) || c.some((cell, i) => cell.length > (i < 3 ? 40 : 90)));
+    if (!chosen.length || bad)
       faults.push(
-        `${name}: its decisions, each | **the decision** \`<technology>\` | why | the other way, and why not |${bare.length ? '. Not so: ' + bare[0].slice(0, 80) : ''}`,
+        `${name}: its decisions, | <what about> | <what we use> | <instead of> | <why> |, 40 letters in a cell, 90 in the last${bad ? '. Not so: ' + bad.join(' | ').slice(0, 90) : ''}`,
       );
-    if (lost.length) faults.push(`${name}: the project has no ${lost.join(', ')}. A new file says so: (new), (جديد)`);
+    if (!files.length) faults.push(`${name}: its files, | \`<file>\` | <what changes in it> |`);
+    if (lost.length) faults.push(`${name}: the project has no ${lost.join(', ')}. A new file says so: new (جديد)`);
   }
   if (faults.length) fail('the technical plan is not kept:\n- ' + faults.join('\n- '));
-  say(`Kept. Give the developer this link, and nothing else: ${writePage('tech', text)}`);
+  say(`Kept: ${writePage('tech', text)}`);
 }
 /** Takes in the answers of the reader. */
 function read(from) {
@@ -666,12 +673,12 @@ function done(from) {
     solved = rows.filter((c) => c.length > 4 && /^[\d\s,،]+$/.test(c[0]) && /[A-Za-z_]\d*:\d/.test(c.join())),
     numbers = solved.flatMap((c) => c[0].match(/\d+/g)),
     tried = part.split('\n').flatMap((line) => (/^[✔✘].*\p{L}{2}/u.test(cellsOf(line)[1] ?? '') ? examples(line) : [])),
-    // Only the exact addresses that Sanad opened itself: another path of the same app may refuse this role.
+    // Only the exact addresses that Sanad opened itself.
     ours = [...links, ...pages.map((page) => page.door)],
     others = (part.match(/https?:\/\/(?:localhost|127\.0\.0\.1)[^\s|)>`،]*/g) ?? [])
       .map((it) => it.replace(/[.,;:*]+$/, ''))
       .filter((it) => !ours.includes(it)),
-    steps = rows.filter((c) => /^\d+$/.test(c[0]) && /^[34]$/.test(c.length)),
+    steps = rows.filter((c) => /^\d+$/.test(c[0]) && c.length === 4),
     code = codeOfBranch(),
     explainedFiles = part.split('\n').map((line) => fileOf(line, code.product)),
     /** What of a list the part does not hold, and the form it wants. */
@@ -704,8 +711,11 @@ function done(from) {
     ...lacks(links, (link) => part.includes(link), ': the link to try it'),
     ...lacks(accounts, (name) => part.toLowerCase().includes(name.toLowerCase()), ': the account, with its login and password'),
   ];
-  if (links.length && !steps.length) missing.push('the steps: | 1 | what to click | what to see |');
-  if (steps.length > 3) missing.push(`${steps.length} steps are too many: three at most, those that worked in Sanad's own browser`);
+  const idle = accounts.filter((name) => !steps.some((c) => c[1].toLowerCase().includes(name.toLowerCase())));
+  if (links.length && (!steps.length || idle.length))
+    missing.push(`the steps${idle.length ? ' of ' + idle.join(', ') : ''}: | 1 | <account>: what to do | before our change | now |`);
+  if (steps.length > 3 * Math.max(1, accounts.length))
+    missing.push(`${steps.length} steps are too many: three at most for an account, those that worked in Sanad's own browser`);
   if (!links.length && !/^\W*No link:.*\p{L}{2}/imu.test(part))
     missing.push(
       `the link. Do: node "${lib.ROOT}/scripts/remote.mjs" app wait <role> <path> "<words that only this page shows>". There can be none: write the line No link: <why>`,
@@ -723,9 +733,10 @@ function done(from) {
   );
   say(
     `End your turn now. The push waits until the developer has answered. Your last message, with nothing after it:
-- one sentence: what was done, and the page ${pathToFileURL(planPage)}
+- the problem in one everyday sentence, and the page ${pathToFileURL(planPage)}
+- for each main example one line, who did what, and a table: the place, before (what was wrong, in brackets), now
 ${tries.join('\n') || '- no link, and why'}
-- the steps, three at most; then what is left
+- the steps of each account, three at most, each with what you should see; then what is left, a line each
 - its last line: Write push when you have tried it.`,
   );
 }

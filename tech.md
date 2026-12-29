@@ -1,36 +1,31 @@
-# <what the task does, in a few words> `<TICKET-1>`
-
-<one sentence: what a person can do then>
-
-## الاتصال
+# خطة تقنية `<TICKET-1>`
 
 `GET /api/path`
 
-| الفرونت يرسل | | الباك يرجّع | |
-|---|---|---|---|
-| `field` | <what it is> | `field` | <what it is> |
+| الفرونت يرسل | الباك يرجّع |
+|---|---|
+| `field` `field` | `field` `field` |
 
 ## باك اند
 
-- **<what is done>** `<File.cs>`
-- **<what is done>** `<NewFile.cs>` (جديد)
+| القرار | نستخدم | بدل | ليش |
+|---|---|---|---|
+| <what it is about, such as: reading the list> | <what we use, such as: MySQL directly> | <the way not taken, such as: Redis> | <the technical reason, a few words> |
 
-| القرار | ليش | البديل، وليش ما اخترناه |
-|---|---|---|
-| **<the decision>** `<technology>` | <why, from this project> | <the other way>: <what goes wrong with it> |
+| | |
+|---|---|
+| `<File.cs>` | <what changes in it> |
+| `<NewFile.cs>` | جديد: <what it holds> |
 
 ## فرونت اند
 
-<the same: its jobs, then its decisions>
-
-## نتفق عليه
-
-<only what both sides must agree on before they build, with your proposal in **bold**>
+<the same: its decisions, then its files>
 
 <!-- The rules of the form. Leave them out of the file.
-- Two sides that will build at the same time read this page and agree. It is no story and no lesson: only what each side does, how they speak with each other, and which technology, with its reason.
-- Nothing is invented: every file, field, address and limit comes from the code or the ticket. A field that is new is the proposal of this page.
-- The decisions are the main thing: the database or a cache such as Redis, where a list is filtered, a new request or the one that is there, how a state is kept, what happens when two write at once. 2 to 5 for each side, only those that somebody would ask about.
-- One short sentence in a cell. Only one side changes? Its part alone, without the request. A part with nothing to say goes out.
-- In the language of the developer. In another one: ## Contract, ## Back-end, ## Front-end, ## To agree on, and (new).
+- The reader is a developer who builds one of the two sides. Only technical decisions stand here: no user, no role, no story, no problem of the ticket. "The list changes every minute", never "a student who moved".
+- The words are short and everyday, the names of technologies stay as they are. Somebody understands each row alone, at one look.
+- 2 to 5 decisions for each side, only those that somebody would ask about: the database or a cache such as Redis, where a list is filtered and counted, a new request or the one that is there, a new column or a value worked out when asked, a migration, a lock when two write at once; in the page: where a state is kept, which component or library, when a request goes out.
+- Nothing is invented: every file, field and technology comes from the code or the ticket. A new field is the proposal of this page.
+- Only one side changes? Its part alone, without the request.
+- In the language of the developer. In English: # Technical plan, | The front-end sends | The back-end returns |, ## Back-end, ## Front-end, | Decision | We use | Instead of | Why |, new.
 -->

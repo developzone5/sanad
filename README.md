@@ -232,7 +232,9 @@ The terminal stays in short English.
 
 ### A technical plan for two sides
 
-Do you build the back-end and a colleague the front-end? Ask for a technical plan before the work: "Make a technical plan for this ticket". You get one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. Sanad checks that every file in it is really there.
+Before the plan you see the fault yourself: a link into the app as it is now, the login, two clicks. Whoever saw it understands the plan.
+
+Do you build the back-end and a colleague the front-end? Then you get a technical plan beside the plan, one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. It also comes when a task brings a new request, table or cache. For any other task say "Make a technical plan". Sanad checks that every file in it is really there.
 
 ### A second PC
 
@@ -251,6 +253,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 ```
 
 - Sanad makes its own folder there, `sanad-2/<project>`, and sends the commits itself. No login to GitHub is needed there.
+- Only a commit is built and tested. Before it, nothing heavy runs on your own PC either: Claude commits first, and all commits become one before the push.
 - No `.env` file, login or setting is sent. Only the start file goes there, with its throwaway values.
 - It does not answer, or something is missing there? Everything runs on your own PC, and one line says why.
 - It is nearly full? Your own PC takes the next check when it has clear room.
@@ -741,7 +744,9 @@ git config --global sanad.language "Simple Arabic, short sentences"
 
 ### خطة تقنية لطرفين
 
-هل تبني الباك اند وزميلك يبني الفرونت اند؟ اطلب خطة تقنية قبل العمل: «سوّ خطة تقنية لهذه المهمة». تحصل على صفحة واحدة ترسلها: ماذا يفعل كل طرف، والطلب بينهما، وكل قرار تقني مع سببه والبديل الذي لم نختره. ويتأكد سند أن كل ملف فيها موجود فعلًا.
+قبل الخطة ترى الخطأ بنفسك: رابط الموقع كما هو الآن، والدخول، وضغطتان. ومن رأى الخطأ فهم الخطة.
+
+هل تبني الباك اند وزميلك يبني الفرونت اند؟ تأتيك مع الخطة خطة تقنية، صفحة واحدة ترسلها: ماذا يفعل كل طرف، والطلب بينهما، وكل قرار تقني مع سببه والبديل الذي لم نختره. وتأتي أيضًا إذا كان في المهمة طلب جديد أو جدول أو كاش. وفي غيرها قل: «خطة تقنية». ويتأكد سند أن كل ملف فيها موجود فعلًا.
 
 ### جهاز ثانٍ
 
@@ -768,6 +773,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 </div>
 
 - يصنع سند مجلده هناك، ويرسل التغييرات بنفسه. ولا يحتاج هناك إلى حساب جيت هَب.
+- لا يُبنى ولا يُختبر إلا ما حُفظ في جيت. وقبل ذلك لا يعمل شيء ثقيل على جهازك: يحفظ كلود أولًا، ثم تصير كلها حفظًا واحدًا قبل الإرسال.
 - لا يُرسل أي ملف أسرار أو حساب أو إعداد. يذهب ملف البدء فقط، بقيمه المؤقتة.
 - هل لا يرد، أو ينقصه شيء؟ يعمل كل شيء على جهازك، وسطر واحد يقول السبب.
 - هل امتلأ تقريبًا؟ يأخذ جهازك الفحص التالي إذا كانت فيه سعة.
