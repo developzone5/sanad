@@ -274,6 +274,14 @@ test('no commit before the developer has answered the plan', async () => {
   gate({ done: false }); await is(task, 'none', 'a plan of an older version');
 });
 
+test('the word push is said once: also before the hand-over is shown, never as a question or a no, and the check and the reviews still count', async () => {
+  const dir = newRepo({ commit: true }), plan = Date.now() - 60_000, is = async (wanted, ...texts) => assert.equal((await guard(push, { cwd: dir, transcript: said(dir, texts.map((content, i) => ({ type: 'user', timestamp: new Date(plan + 1000 * (i + 1)).toISOString(), origin: { kind: 'human' }, message: { content } }))) })).kind, wanted, texts.join());
+  passed(dir); lib.writeJson(lib.gateFile(dir), { done: false, planned: plan });
+  for (const text of ['push', 'ok push it now', 'سوي بوش', 'ارفعها']) await is('ask', 'go', text);
+  for (const text of ['go', 'can we push?', 'نسوي بوش ؟', "don't push yet", 'لا ترفع ولا بوش', 'the pushy one']) await is('deny', text);
+  await is('deny', 'push', 'no, do not push'); planned(dir, { planned: plan, at: Date.now() }); await is('ask', 'push'); await is('deny', 'go');
+  passed(dir, { note: 'Bug | a.js:1 | x | y' }); await is('deny', 'push');
+});
 test('a commit finds what hides: files added unseen, Windows texts, keys of other makers', async () => {
   const dir = newRepo({ files: { '.gitignore': '.env\n', '.gitattributes': '*.min.js -diff\n' } }), wide = Buffer.from('\uFEFF' + KEY + '\r\n', 'utf16le');
   write(dir, '.env', KEY); write(dir, 'key.js', KEY); write(dir, 'b.js', 'x'); write(dir, 'x.min.js', KEY); fs.writeFileSync(path.join(dir, 'w.txt'), wide);

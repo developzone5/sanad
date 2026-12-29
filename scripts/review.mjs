@@ -200,6 +200,11 @@ function movedOn(commit, names) {
   return lines && `## The shared branch moved on\n\n${lines}\n`;
 }
 
+/** A commit together with a newer base, so that what others changed there is no change of this branch. */
+function withBase(commit, base) {
+  const joined = spawnSync('git', ['merge-tree', '--write-tree', commit, base], { cwd: top, encoding: 'utf8' });
+  return joined.status === 0 ? joined.stdout.trim() : commit;
+}
 /** Writes one brief for each reviewer and says how to start them. */
 function hand(readers, text, commit, also = '') {
   fs.mkdirSync(folder, { recursive: true });
@@ -266,8 +271,11 @@ function add(who, from) {
     fail(`${name} names nothing that decides (\`Check | <what is decided> | ...\`). ${WHOLE}`);
   const unread = !later && who !== 'two' && !has(lines, 'Read') && `${name} names no file it opened (\`Read | <files>\`). `;
   if (unread && !from) fail(unread + WHOLE);
-  if (!later && who === 'one' && !from && !has(lines, 'Choice'))
-    fail(`${name} names no technical decision (\`Choice | <file>:<line> | ...\`, or \`Choice | none\`). ${WHOLE}`);
+  for (const [word, what] of [
+    ['Choice', 'technical decision (`Choice | <file>:<line> | ...`'],
+    ['Same', 'place where the project shows or computes the same already (`Same | <what> | <file>:<line> | ...`'],
+  ])
+    if (!later && who === 'one' && !from && !has(lines, word)) fail(`${name} names no ${what}, or \`${word} | none\`). ${WHOLE}`);
   for (const n of asked) {
     const [, verdict, , why] = verdicts.get(n.id);
     if (/closed/i.test(verdict)) n.closed = true;
@@ -355,17 +363,21 @@ function brief(ticketOfPr) {
   if (loose.length) say('Not committed, so nobody reads it: ' + loose.slice(0, 5).join(', '));
   if (args.includes('--again')) {
     if (!review?.reads.length || review.waiting.length) fail('the first read is not finished yet');
-    if (review.reads.some((r) => r.who === 'again'))
-      fail('there is no third round. Fix a late Blocker or Bug with its test, answer it and run check');
+    // After a push, such as for a comment of a colleague, one read of what is new.
+    const { there } = lib.onOrigin(top),
+      isRead = review.reads.some((r) => r.who === 'again'),
+      isAfterPush = isRead && there && there !== commit && review.pushed !== there;
+    if (isRead && !isAfterPush) fail('there is no third round. Fix a late Blocker or Bug with its test, answer it and run check');
+    if (isAfterPush) review.pushed = there;
     const silent = review.notes.filter((n) => !n.answer && !lib.isSmall(n)),
       notes = review.notes.filter((n) => n.answer),
-      first = review.reads[0].commit;
+      first = isAfterPush ? withBase(there, shared.sha) : review.reads[0].commit;
     if (silent.length) fail(`answer first: note ${silent.map((n) => n.id).join(', ')}`);
     const base = shared.sha,
       tests = changedSince(top, base).filter((f) => isTest(f) && fs.existsSync(path.join(top, f))),
       answered = notes.map((n) => `${n.id}. ${n.text}\n   Answer: ${n.answer}`).join('\n');
     const how =
-      '## This is the second and last read\n\n' +
+      `## This is the second and last read${isAfterPush ? '. The rest is on GitHub and was read: only this change is new' : ''}\n\n` +
       (notes.length ? `The notes to answer:\n\n${answered}\n\n` : '') +
       (tests.length ? `All tests of this branch: \`git diff ${base.slice(0, 12)} ${commit.slice(0, 12)} -- ${tests.join(' ')}\`\n\n` : '');
     const change = first === commit ? 'Nothing changed since the first read.' : diffText(first, commit);
@@ -459,6 +471,7 @@ function invented({ name, from, away, code }, arabic) {
       .filter((line) => !texts.some((text) => line.split(/\.{3}|…/).every((it) => text.includes(bare(it)))));
   return gone.slice(0, 3).map((line) => `${name}:${from} does not have this code, copy it as it is: ${line.slice(0, 80)}`);
 }
+const SAME_CAUSE = /^\W*(?:Same cause|نفس السبب)[^:|]*:.*\p{L}{2}/iu;
 /** All that a plan lacks. The signs say what a line is, so it holds in every language. */
 function lacksOf(text) {
   const lines = text.split(/\r?\n/),
@@ -472,7 +485,16 @@ function lacksOf(text) {
   const moments = rowsOf(1).map(String);
   need(1, some(1, /\]\(https?:\/\/|^\W*No link:.*\p{L}{2}/iu), 'the link of the ticket, or the line No link: <why>');
   need(1, some(1, /^\s*\|[\s*]*(?:Side|الجهة)[\s*]*\|.*\p{L}{2}/iu), 'the row | Side | what changes, and what stays | (الجهة)');
-  need(1, parts[0].slice(1).some(isSentence), 'the problem: a plain sentence without a name from the code');
+  need(
+    1,
+    parts[0].some((line) => SAME_CAUSE.test(line)),
+    'the line **Same cause elsewhere:** <each other place, and that it is in this task>, or none and what was searched (نفس السبب في مكان ثاني:)',
+  );
+  need(
+    1,
+    parts[0].slice(1).some((line) => isSentence(line) && !SAME_CAUSE.test(line)),
+    'the problem: a plain sentence without a name from the code',
+  );
   need(
     1,
     moments.pop()?.includes('✔') && moments.some((row) => row.includes('✘')),

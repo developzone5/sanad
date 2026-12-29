@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { alive, dirty, git, parse, q, readJson, runToLog, stateDir, textOf, tryGit } from './lib.mjs';
 
 /** The one next step when check cannot do a part by itself. */
@@ -401,4 +402,39 @@ export function jobsOf(top, folder, part, groups) {
   else if (part.tests && tests.length)
     lanes.unshift(groups.filter((files) => files.length).map((files, i) => job('test', part.tests, i, files)));
   return lanes;
+}
+
+// ---- The start file ----
+
+export const startFile = (cwd) => path.join(stateDir(cwd), 'start.mjs');
+/** A free port for each name in it. Two apps at once do not meet. */
+export function portsOf(start) {
+  let port = 20_000 + Math.floor(Math.random() * 20_000);
+  return (/^\/\/ ports: (.*)/m.exec(start)?.[1].match(/\w+/g) ?? []).map((name) => [name, port++]);
+}
+/**
+ * Starts the services that the tests need for this run alone, such as their database. So no run waits for the app, and none loses its
+ * database when the app stops. Gives their settings, later, and how to end them.
+ */
+export function servicesOfTests(top) {
+  const app = path.join(path.dirname(fileURLToPath(import.meta.url)), 'app.mjs'),
+    ports = portsOf(textOf(startFile(top))).map((p) => p.join('=')),
+    child = spawn(process.execPath, [app, 'tests', ...ports], { cwd: top, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }),
+    closed = new Promise((done) => child.on('close', done));
+  let said = '',
+    ending = false;
+  child.stdin.on('error', () => {});
+  const settings = new Promise((done) => {
+    const hear = (text) => {
+      const [, own] = /^tests: (.*)\n/m.exec((said += text)) ?? [];
+      if (own) done(JSON.parse(own));
+    };
+    child.stdout.setEncoding('utf8').on('data', hear);
+    child.stderr.setEncoding('utf8').on('data', hear);
+    closed.then(() => {
+      if (!ending) console.log('The services of the tests ended: ' + said.trim().split('\n').slice(-3).join(' '));
+      done();
+    });
+  });
+  return { settings, end: () => ((ending = true), child.stdin.end(), closed) };
 }

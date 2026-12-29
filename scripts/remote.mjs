@@ -57,7 +57,8 @@ const answerOf = (said) => (said.includes(MARK) ? JSON.parse(said.split(MARK).at
 /** Shows at once what a job says there: why it waits, what a command prints, each answer of a prove. */
 function showing(kind, begins = () => {}) {
   let rest = '',
-    begun = false;
+    begun = false,
+    waited = false;
   return (text) => {
     rest += text;
     for (let end; (end = rest.indexOf('\n') + 1);) {
@@ -67,6 +68,8 @@ function showing(kind, begins = () => {}) {
       rest = rest.slice(end);
       if (kind !== 'check' && (begun || kind === 'run')) process.stdout.write(before);
       if (answer?.began) begins((begun = true));
+      if (answer?.began && waited) console.log(`${kind}: runs there now.`);
+      waited ||= !!answer?.wait;
       if (answer?.wait) console.log(`${kind}: waits on the second PC: ${answer.wait}.`);
     }
     if (kind !== 'run' || rest.includes(MARK[0])) return;
@@ -162,10 +165,8 @@ function bundleOf(top, known) {
 /** Runs a tool or a command there, as a whole. Gives its exit code, or null: run it here. */
 export async function elsewhere(kind, args, more = {}) {
   const top = lib.topOf(process.cwd()),
-    start = Date.now();
+    began = Date.now();
   try {
-    // The app of this task gives the tests its settings: the address of their database, for example.
-    if (kind !== 'run') Object.assign(process.env, lib.appOf(top)?.tests);
     const to = await reach(top);
     if (!to) return null;
     const loose = kind === 'run' ? [] : lib.dirty(top);
@@ -174,9 +175,10 @@ export async function elsewhere(kind, args, more = {}) {
       console.log(`${kind}: nothing ran. The second PC takes only a commit. Commit first, all become one later: ${files.join(', ')}`);
       return 2;
     }
-    const { here, why, less } = kind === 'run' ? {} : await choose(top, to.room, more.fits);
+    const { here, why, less } = kind === 'run' ? {} : await choose(top, to.room, more.fits),
+      start = lib.textOf(own.startFile(top)); // a check starts the services of its tests from it
     if (here) throw new Error(here);
-    const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*']).match(/\w+$/gm);
+    const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ...lib.TEST_PLACES]).match(/\w+$/gm);
     const base = { ...lib.baseOf(top), into: lib.intoOf(top) },
       inState = (name) => path.join(lib.stateDir(top), name),
       kept = ['commands.json', ...[lib.lastChecked(top, base.sha), lib.treeOf(top)].map((tree) => `check-${tree}.json`)].filter((name) =>
@@ -204,6 +206,7 @@ export async function elsewhere(kind, args, more = {}) {
       answer: (known) => bundleOf(top, known),
       job: {
         ...more,
+        services: kind === 'run' ? '' : start,
         less,
         kind,
         base,
@@ -230,7 +233,7 @@ export async function elsewhere(kind, args, more = {}) {
     if (answer.code === lib.MISSING_THERE) throw new Error('it cannot start there: ' + /cannot start here: (.*)/.exec(text)?.[1]);
     if (answer.result) writeJson(lib.checkFile(top, lib.treeOf(top, answer.commit)), answer.result);
     if (kind === 'check') console.log(text);
-    console.log(`(on the second PC, ${Math.round((Date.now() - start) / 1000)} s in all; ${why})`);
+    console.log(`(on the second PC, ${Math.round((Date.now() - began) / 1000)} s in all; ${why})`);
     return answer.code;
   } catch (e) {
     if (more.ended) return 0; // its session is over: nothing starts here now
@@ -250,7 +253,7 @@ async function there() {
   const job = await next(),
     { home, kind, owner, commit } = job,
     record = `${home}/runs/${process.pid}.json`,
-    places = ['code', 'code-2', 'code-3'].map((name) => home + '/' + name), // one for each task at work
+    places = ['code', 'code-2', 'code-3', 'code-4', 'code-5'].map((name) => home + '/' + name), // two for each task: its app, its tests
     came = Date.now();
   let child,
     code,
@@ -259,11 +262,6 @@ async function there() {
   const end = async () => {
     if (ending) return;
     ending = true;
-    if (child && job.start) {
-      // The tests of this task may still use the database of this app.
-      writeJson(record, { ...me, code, ending });
-      for (const start = Date.now(); mine().some(isTesting) && Date.now() - start < LONGEST;) await sleep(1000);
-    }
     child?.stdin.end(); // app.mjs takes its services down now
     for (const start = Date.now(); child && job.start && Date.now() - start < 30_000;) await sleep(100);
     if (child) {
@@ -311,30 +309,32 @@ async function there() {
     headOf = (folder) => lib.textOf(folder + '/.git/HEAD').trim(), // no branch is ever checked out here
     /** It runs, with its accounts and its data, on the code that lies in its folder now. */
     isReady = (r) => !r.first && !!headOf(r.code) && appIn(r.code)?.commit === headOf(r.code);
-  /** The work folder for this job. None: it waits. */
+  /**
+   * The work folder for this job. None: it waits. The app has one to itself as long as there is another: so no check waits for it, and it
+   * follows a new commit while the tests of the old one run.
+   */
   const folderFor = (jobs) => {
     const mine = jobs.filter((r) => r.owner === owner),
       without = (some) => places.filter((place) => !some.some((r) => r.code === place)),
       others = jobs.filter((r) => r.owner !== owner),
       free = without([...others, ...mine.filter((r) => r.commit !== commit && (r.first || r.kind !== 'run'))]),
-      app = (mine.find((r) => r.app) ?? mine.find((r) => r.kind === 'run'))?.code;
+      app = (mine.find((r) => r.app) ?? (!job.start && mine.find((r) => r.kind === 'run')) ?? {}).code;
     if (jobs.some((r) => !r.code)) return '';
-    if (!without(others).length) throw new Error('three other tasks use the second PC');
-    if (kind !== 'prove' && app && (kind === 'run' || free.includes(app))) return free.find((place) => place === app);
-    const rest = free.filter((place) => place !== app), // a prove takes long, and the app gets its next commit in its own folder
-      best = [(p) => mine.some((r) => r.code === p), (p) => lib.textOf(p + '.txt') === owner, fs.existsSync, () => true];
+    if (!without(others).length) throw new Error('other tasks use every work folder of the second PC');
+    if (kind === 'run' && app) return free.find((place) => place === app);
+    const isUsed = (place) => mine.some((r) => r.code === place),
+      hasTests = (place) => mine.some((r) => r.code === place && r.kind !== 'run'),
+      rest = free.filter((place) => place !== app && !(job.start && hasTests(place))),
+      best = [isUsed, (p) => lib.textOf(p + '.txt') === owner, fs.existsSync, () => true];
     return best.map((fits) => rest.find((p) => fits(p))).find(Boolean) ?? free[0];
   };
-  /**
-   * The order of one task: the app has followed the commit, then its check, then its prove, and no new app while the tests use the
-   * database of the old one. Then the memory, for all tasks. Gives what this job waits for, or ''.
-   */
+  /** What this job waits for, or '': the app or the tests in the same folder, the check before its prove, and memory, for all tasks. */
   const waitsFor = () => {
-    const app = mine().find((r) => isApp(r) && !r.ending),
-      long = Date.now() - came > LONGEST; // whatever happened there: no job waits forever
-    if (job.start && mine().some((r) => r.ending || isTesting(r))) return long ? '' : 'the tests of this task still use the app before it';
+    if (Date.now() - came > LONGEST) return ''; // whatever happened there: no job waits forever
+    const beside = mine().filter((r) => r.code === code);
+    if (job.start && beside.some((r) => r.app || isTesting(r))) return 'another job of this task uses its work folder';
     if (kind !== 'run') {
-      if (app && !isReady(app) && !long) return 'first the app of this task is ready on its last commit';
+      if (beside.some((r) => isApp(r) && !isReady(r))) return 'the app builds in the same work folder, and no other one is free';
       const same = (which) => mine().some((r) => r.kind === which && r.commit === commit && (which === 'check' || isTesting(r)));
       if (kind === 'prove' && same('check')) return 'first the check of the same commit';
       if (kind === 'check' && same('prove')) return 'a prove of the same commit is at work';
@@ -344,7 +344,7 @@ async function there() {
         (r) => r.pid !== process.pid && !r.first && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r))),
       ),
       need = readJson(needs)?.[key] ?? (job.start || kind !== 'run' ? LIMITS.fullThere - LIMITS.spare : 0);
-    return long ? '' : tooFull(freeThere(), need, busy);
+    return tooFull(freeThere(), need, busy);
   };
   /** Waits for its turn, and says once why. */
   const turn = async () => {
@@ -368,7 +368,7 @@ async function there() {
     key = job.start ? 'app' : kind === 'run' ? 'run ' + createHash('sha256').update(job.args[0]).digest('hex').slice(0, 12) : kind;
   if (job.beside) {
     // It only speaks with the running app: no new commit, and no wait.
-    code = mine().find((r) => isApp(r) && !r.ending && !r.first)?.code;
+    code = mine().find((r) => isApp(r) && !r.first)?.code;
     if (code) await tell({ code: await run(commandOf(job.args), [], true) });
     else {
       console.log('app: none runs for this task.');
@@ -405,29 +405,15 @@ async function there() {
       else git(home, ['clone', '-q', '--no-checkout', commits, folder]);
       await prepare(job, folder);
     };
-    // The running app of this task gives the tests their settings, also from another folder.
-    const settings = () => {
-      if (kind !== 'run') for (const r of mine()) Object.assign(process.env, r.code && appIn(r.code)?.tests);
-      const lost = job.names?.find((name) => !process.env[name]);
-      if (lost) throw new Error(`the setting ${lost} is only set here`);
-    };
-    if (!mine().some(isApp)) settings();
+    const lost = job.names?.find((name) => !process.env[name] && !job.services.includes(name)); // the start file gives the others
+    if (lost) throw new Error(`the setting ${lost} is only set here`);
     await bring(code);
     if (kind === 'prove') {
-      // Its check may be on the way: both are started in one message. Without one, the prove brings the commit to the app.
+      // Its check may be on the way: both are started in one message.
       writeJson(record, { ...me, code, waits: true });
-      while (Date.now() - came < 5000) await sleep(200);
-      const place = await alone(() => {
-        const app = mine().find((r) => isApp(r) && !r.ending && !r.first),
-          inUse = mine().some((r) => r.kind === 'check' || (r.code === app?.code && r.kind !== 'run'));
-        if (!app || inUse || headOf(app.code) === commit) return '';
-        writeJson(record, { ...me, code: app.code, first: true });
-        return app.code;
-      });
-      if (place) await bring(place);
+      while (Date.now() - came < 5000 && !mine().some((r) => r.kind === 'check')) await sleep(200);
     }
     await turn();
-    settings();
   } catch (e) {
     await tell({ here: e.message });
     return end();
@@ -495,7 +481,7 @@ function needsOfFiles(code, parts, touched, args) {
 }
 
 /** Puts exactly the sent code into the work folder. Throws when something that this run needs is missing there. */
-async function prepare({ home, kind, commit, base, eol, kept, args, folder, start = '', data, shared }, code) {
+async function prepare({ home, kind, commit, base, eol, kept, args, folder, start = '', services = '', data, shared }, code) {
   const lacks = (command) => spawnSync(command, { cwd: code, shell: true, windowsHide: true, stdio: 'ignore' }).status !== 0;
   const exact = () => {
     // A check or prove of this commit is at work here: what is not committed belongs to it.
@@ -509,8 +495,8 @@ async function prepare({ home, kind, commit, base, eol, kept, args, folder, star
   exact();
   fs.mkdirSync(lib.stateDir(code), { recursive: true });
   for (const name of Object.keys(kept)) writeJson(path.join(lib.stateDir(code), name), kept[name]);
-  const startFile = path.join(lib.stateDir(code), 'start.mjs');
-  if (start) fs.writeFileSync(startFile, start);
+  const startFile = own.startFile(code);
+  if (start || services) fs.writeFileSync(startFile, start || services);
   if (start) writeJson(lib.dataFile(code), data);
 
   const blobs = new Map(lib.linesOf(code, ['ls-files', '-s']).map((line) => [line.slice(line.indexOf('\t') + 1), line.split(' ')[1]])),
@@ -589,14 +575,21 @@ async function pythonPackages(code, blobs, needed) {
   }
 }
 
-/** Ends the app when the session that started it is gone. Claude Code names its own process. */
-function untilSessionEnds(more) {
-  const session = Number(process.env.CLAUDE_PID);
+/** Ends the app when the session that started it is gone, or when its commit was pushed. Claude Code names its own process. */
+function untilOver(more, top) {
+  const session = Number(process.env.CLAUDE_PID),
+    isOut = () => {
+      const there = tryGit(top, ['rev-parse', '-q', '--verify', 'refs/remotes/origin/' + lib.branchOf(top)]);
+      return !!there && there === tryGit(top, ['rev-parse', 'HEAD']);
+    };
+  let wasOut = isOut(); // work on a pull request begins with a commit that is out already
   return (stop) => {
     const watch = setInterval(() => {
-      if (!session || lib.alive(session)) return;
+      const isOver = session && !lib.alive(session),
+        out = isOut();
+      if (!isOver && (wasOut || !out)) return (wasOut = out);
       clearInterval(watch);
-      console.log('app: stops, because its session is over');
+      console.log(`app: stops, because its ${isOver ? 'session is over' : 'commit is pushed'}`);
       more.ended = true;
       stop();
     }, 3000).unref();
@@ -642,15 +635,14 @@ async function main([kind, ...args]) {
     act = kind === 'app' ? (args.shift() ?? 'start') : '';
   let pages, fill;
   if (kind === 'app') {
-    const file = path.join(lib.stateDir(top), 'start.mjs');
+    const file = own.startFile(top);
     if (!fs.existsSync(file))
       throw new Error(`no start file yet for this project. Write ${file}. Its form stands in ${lib.ROOT}/README.md`);
     if (act === 'start') {
       more.start = lib.textOf(file);
       more.data = lib.allData(top);
-      more.until = untilSessionEnds(more);
-      let port = 20_000 + Math.floor(Math.random() * 20_000); // two apps at once do not meet
-      more.ports = (/^\/\/ ports: (.*)/m.exec(more.start)?.[1].match(/\w+/g) ?? []).map((name) => [name, port++]);
+      more.until = untilOver(more, top);
+      more.ports = own.portsOf(more.start);
       args = more.ports.map((p) => p.join('='));
     } else if (act === 'wait') {
       pages = pagesOf(args);

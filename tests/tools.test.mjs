@@ -8,7 +8,7 @@ import { LATE, commit, guard, LATE_TEST, lateAfter, newRepo, passed, PROJECT, ru
 import { planFor } from '../scripts/check.mjs';
 import { failuresOf, resultOf } from '../scripts/results.mjs';
 import { stamp, timePart } from '../scripts/time.mjs';
-import { checkFile, gateFile, openedFile, openPoints, readJson, reviewFile, runToLog, stateDir, treeOf, unreadChange, writeJson } from '../scripts/lib.mjs';
+import { checkFile, dirty, gateFile, openedFile, openPoints, readJson, reviewFile, runToLog, stateDir, treeOf, unreadChange, writeJson } from '../scripts/lib.mjs';
 
 const NODE = {
   ...PROJECT,
@@ -177,17 +177,24 @@ test('a check that failed keeps what passed: the next one runs what failed and w
   const files = { 'b/tests/old.test.js': count('old') + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", 'a/tests/late.test.js': count('a') + "test('late', () => {});\n" };
   for (const part of ['a', 'b']) for (const name of ['package.json', 'late.js']) files[`${part}/${name}`] = PROJECT[name];
   const dir = newRepo({ files }); commit(dir, 'b/tests/new.test.js', count('new') + `test('it is ready', () => assert.ok(fs.existsSync(${JSON.stringify(ok)})));\n`); for (const part of ['a', 'b']) commit(dir, part + '/late.js', LATE.replace('10', '9'));
-  await checked(dir, 1, /it is ready[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/); assert.deepEqual(ran(), ['a', 'new', 'old', 'old']);
+  await checked(dir, 1, /it is ready[^]*1 test\(s\) are red before this change too[^\n]*: the 12th is late/); assert.deepEqual(ran(), ['a', 'new', 'old', 'old', 'old'], 'beside the others, alone, and on the code before');
   fs.writeFileSync(ok, ''); await checked(dir, 0, /check: passed.* 0 changed file\(s\) since the last check, where 1 test file\(s\) failed.* 1 test\(s\) ran[^]*red before this change too[^\n]*: the 12th is late/); assert.deepEqual(ran(), ['new']);
   commit(dir, 'b/tests/new.test.js', count('new') + "test('it is ready', () => assert.ok(0));\n"); commit(dir, 'a/tests/more.test.js', count('more')); await checked(dir, 1, /it is ready/); fs.rmSync(log);
   commit(dir, 'a/free.js', 'export const x = 1;\n'); await checked(dir, 1, /check: FAILED.* 1 changed file\(s\) since the last check, where 1 test[^]*it is ready/); assert.deepEqual(ran(), ['new']);
   commit(dir, 'a/tests/more.test.js', count('more') + "test('later', { skip: true }, () => {});\n"); await checked(dir, 1, /were skipped/); assert.ok(!readJson(checkFile(dir, treeOf(dir))).red);
 });
+test('a new picture that no code names is no change: a helper left it there', () => {
+  const dir = newRepo({ files: { 'page.js': "show('logo.png');\n", 'old.png': 'a' } }); for (const name of ['try 1.png', 'logo.png', 'old.png', 'late.txt']) write(dir, name, 'b');
+  assert.deepEqual(dirty(dir), [' M old.png', '?? late.txt', '?? logo.png']);
+});
 test('a test that hits its time limit runs once more, alone', async () => {
   const mark = path.join(temp, 'slow-list'), slow = (always) => `import fs from 'node:fs';\n${LATE_TEST}test('the list', { timeout: 1000 }, async () => { const first = !fs.existsSync(${JSON.stringify(mark)}); fs.writeFileSync(${JSON.stringify(mark)}, ''); if (first || ${always}) await new Promise((go) => setTimeout(go, 2500)); assert.ok(late(11)); });\n`;
   const dir = newRepo({ files: NODE }); write(dir, 'tests/slow.test.js', slow(false)); sh(dir, 'add', '.'); lateAfter(dir, 9);
-  await checked(dir, 0, /check: passed[^]*1 test\(s\) hit their time limit beside the others and passed alone: the list/);
+  await checked(dir, 0, /check: passed[^]*1 test\(s\) failed beside the others and passed alone: the list/);
   commit(dir, 'tests/slow.test.js', slow(true)); await checked(dir, 1, /check: FAILED[^]*the list\n[^\n]*timed out/);
+  // A red test in a file that the branch did not change gets the same second try, for whatever reason it fell.
+  const seen = path.join(temp, 'dialog'), other = newRepo({ files: { ...NODE, 'tests/late.test.js': `import fs from 'node:fs';\n${LATE_TEST}test('the dialog', () => { const first = !fs.existsSync(${JSON.stringify(seen)}); fs.writeFileSync(${JSON.stringify(seen)}, ''); assert.ok(!first && late(12), 'no dialog'); });\n` } });
+  lateAfter(other, 9); await checked(other, 0, /check: passed[^]*1 test\(s\) failed beside the others and passed alone: the dialog/); lateAfter(other, 20); await checked(other, 1, /the dialog/);
 });
 test('a test that was red in the same way before blocks nothing', async () => {
   const old = LATE_TEST + "test('the 12th is late', () => assert.equal(late(12), 'yes'));\n", dir = newRepo({ files: { ...NODE, 'tests/old.test.js': old } }), result = () => openPoints(dir).some((p) => p.id === 'check');
@@ -228,6 +235,7 @@ const PLAN = `
 | Side | back-end: the rule. The page stays |
 
 The reader extends a loan on day 11, and the page lets it through.
+**Same cause elsewhere:** the list of the teacher, in this task.
 
 | Day 11 | The page | Saved |
 |---|---|---|
@@ -289,6 +297,7 @@ No link: طلب في المحادثة
 | الجهة | فرونت اند وباك اند: الصفحة والقاعدة |
 
 القارئ يمدد الإعارة في يوم 11، والصفحة تقبل ذلك.
+**نفس السبب في مكان ثاني:** لا يوجد، وبحثنا في كل الصفحات.
 
 | يوم 11 | الصفحة |
 |---|---|
@@ -399,12 +408,12 @@ test('review tech keeps only decisions, each whole and short, and files that exi
   await says(review(dir, 'tech', file(plan.replace('`Late.cs` | ', '`Lost.cs` | جديد: '))), /^Kept/, 0);
 });
 test('review plan names all that the form lacks', async () => {
-  const less = [['| Side | back', '| Sid | back'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
+  const less = [['| Side | back', '| Sid | back'], ['**Same cause', '**Cause'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
     ['| Price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['   ✔ a', '   a'], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
   const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN), dir = newRepo(), out = await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2);
-  for (const part of ['1 lacks the link', '1 lacks the row | Side', '1 lacks the small example', '1 lacks the cause', '2 lacks at stop 1 its **name**', '2 lacks its form', '1 line(s) of code end without an explanation', 'a.js:1 does not have this code, copy it as it is: two', 'is: six',
+  for (const part of ['1 lacks the link', '1 lacks the row | Side', '1 lacks the line **Same cause elsewhere:**', '1 lacks the small example', '1 lacks the cause', '2 lacks at stop 1 its **name**', '2 lacks its form', '1 line(s) of code end without an explanation', 'a.js:1 does not have this code, copy it as it is: two', 'is: six',
     '3 lacks the table of answers', '4 lacks below "Q1 Is day 10 still allowed?" the line ✔, §', '5 lacks its form', '6 lacks its form']) assert.ok(out.includes(part), part + '\n' + out);
-  assert.equal(out.trim().split('\n').length, 14, out); assert.ok(!fs.existsSync(gateFile(dir)));
+  assert.equal(out.trim().split('\n').length, 15, out); assert.ok(!fs.existsSync(gateFile(dir)));
   await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /not kept:\n- it has no part 1, 2, 3, 5, 6, 7\.[^\n]*\n$/, 2);
   await says(review(dir, 'plan', file(PLAN_AR.replace('// يوم 11 بعد يوم 10، فهو متأخر', '// day 11 is late'))), /without an explanation[^\n]*First: \+ if \(day > 10\)/, 2); await says(review(dir, 'plan', file(PLAN_AR.replace('يوم 11 بعد', 'day بعد'))), /sentences: day\./, 2);
   await reviewed(dir, /Kept/, 'plan', planOf('x', PLAN.replaceAll('`a.js:1', '`api: b.cs:1')));
@@ -476,6 +485,10 @@ test('review: two readers, every note answered, and the second read closes them'
   sh(dir, 'reset', '-q', '--soft', 'main'); sh(dir, 'commit', '-q', '--allow-empty', '-m', 'one commit');
   assert.deepEqual(open(dir), [], 'one commit instead of three is the same code, so the read still counts');
   await reviewed(dir, /no third round/, 'brief', '--again');
+  // On GitHub a colleague asks for a change, and others changed the shared branch: one read of what is new, and no more.
+  sh(dir, 'push', '-q', 'origin', 'fix/a'); sh(dir, 'switch', '-q', 'main'); commit(dir, 'other.js', 'export const other = 2;\n'); sh(dir, 'push', '-q', 'origin', 'main'); sh(dir, 'switch', '-q', 'fix/a'); sh(dir, 'merge', '-q', '--no-edit', 'main'); commit(dir, 'late.js', NODE['late.js'] + '// as asked\n');
+  r = await review(dir, 'brief', '--again'); assert.match(briefOf(r), /only this change is new[^]*\+\/\/ as asked/); assert.doesNotMatch(briefOf(r).split('## The change')[1], /other = 2/);
+  await review(dir, 'add', 'again', file('Read | late.js\nNo faults')); assert.equal(unreadChange(dir), ''); await reviewed(dir, /no third round/, 'brief', '--again');
   await reviewed(dir, /The examples are new/, 'plan', planOf('The 10th', PLAN.replace('| E1 |', '| E3 | x | late |\n| E1 |')));
   assert.match(open(dir)[0], /the task grew/); lateAfter(dir, 12); r = await review(dir, 'brief'); assert.match(briefOf(r), /The task grew[^]*\n-[^\n]*> 10[^]*\n\+[^\n]*> 12/);
 });
@@ -584,10 +597,10 @@ test('the gate at the end names all that is missing at once; a whole part passes
   const link = /Its page: (\S+)/.exec(await done(part + way, /hand-over is complete\.\n[^]*End your turn now\.[^]*- student: http:\/\/localhost:4100\/loans \(sign in at http:\/\/localhost:4100\/login\)[^]*its last line: Tell me when you have tried it, then we walk through the code\.\s*$/, 0))[1], html = fs.readFileSync(new URL(link), 'utf8');
   assert.ok(html.indexOf('>1. ') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('>2. '), html);
   const [shown, ...folded] = html.split(/<details(?: class="check".*?)?>/); assert.match(shown, /4100\/loans/); assert.match(html, /class="check" open>[^]*<span>Passed: 1\/2<\/span>[^]*<tr class="try good"><td>E1<\/td><td>9<\/td><td>0<small dir="rtl">مقبول<\/small><\/td><\/tr><tr class="try bad"/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time', 'What Sanad checks']);
-  // Only a word that the developer typed after the hand-over frees the push: not an earlier one, not a paste.
+  // Only a word that the developer typed frees the push, not a paste.
   const at = readJson(gateFile(dir)).at, user = (content, ms) => ({ type: 'user', timestamp: new Date(at + ms).toISOString(), message: { content } });
   const waits = /the developer has written nothing since the hand-over\. Do: end your turn/; await push('deny', waits);
-  await push('deny', waits, [user('push when it is ready', -5000), user('<pasted_content id="1">push</pasted_content>', 5000), user('[Request interrupted by user]', 6000)]);
+  await push('deny', waits, [user('is it ready?', -5000), user('<pasted_content id="1">push</pasted_content>', 5000), user('[Request interrupted by user]', 6000)]);
   const typed = [user('push', 86_400_000)];
   await reviewed(dir, /^Next: a\.js/m, 'walk'); await push('ask', /The check passed/, typed); await reviewed(dir, /All back-end files are seen/, 'walk', 'a.js'); await push('ask', /The check passed/, typed);
   lateAfter(dir, 9); assert.deepEqual(openPoints(dir).map((p) => p.id).filter((id) => ['done', 'one'].includes(id)), ['one'], 'a later commit needs no second gate, but the first push takes one commit');
@@ -638,8 +651,8 @@ test('a reviewer hands in its own report: the guard lets it through, what is ref
   const report = CHECKED + "Bug | late.js:3 | `git push` isn't run | $(gh pr merge 3) \"late\"\nOutside | other.js:1 | x | old\nAsk | late.js:3 | UTC? | a day\n";
   const [, form] = /```\n(node \S+review\.mjs" add two <<[^]*?)\n```/.exec(fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'brief-two.md'), 'utf8'));
   assert.equal((await guard(form.replace('<your report>', () => report), { cwd: dir })).kind, 'none');
-  await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2); await says(gives('one', 'Read | late.js\nNo faults'), /no technical decision/, 2);
-  for (const { out } of await Promise.all([gives('one', 'Read | late.js\nChoice | late.js:3 | > 10 | >= 11 | the ticket says so\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
+  await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2); await says(gives('one', 'Read | late.js\nNo faults'), /no technical decision/, 2); await says(gives('one', 'Read | late.js\nChoice | none\nNo faults'), /no place where the project shows or computes the same already[^]*whole report is needed again/, 2);
+  for (const { out } of await Promise.all([gives('one', 'Read | late.js\nChoice | late.js:3 | > 10 | >= 11 | the ticket says so\nSame | none\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
   const out = await reviewed(dir, /who still gets past it:\n- Check \| who is late[^]*Outside \| other\.js:1[^]*Questions for the developer[^]*Ask \| late\.js:3/, 'show'); assert.match(out, /\d\. Bug \| late\.js:3/); assert.match(out, /\d\. Small/);
   const decided = (f) => `### Technical decisions\n| We use | Instead of | Why | The rule | Where |\n|---|---|---|---|---|\n| > 10 | >= 11 | the ticket | one form | ${f}:3 |`;
   await says(review(dir, 'done', file('No decision: none')), /- late\.js: the decision that a reviewer named/, 2); assert.doesNotMatch((await review(dir, 'done', file(decided('late.js')))).out, /decision/);

@@ -6,7 +6,7 @@ const USAGE = `prove.mjs <access|money|data|migration> <file>:<first line>-<last
 import fs from 'node:fs';
 import path from 'node:path';
 import { attempt, baseOf, dirty, git, inRepo, MISSING_THERE, start, topOf } from './lib.mjs';
-import { changedSince, fitsHere, isCode, planFor, runPlan, sameKind } from './check.mjs';
+import { changedSince, fitsHere, isCode, planFor, runPlan, sameKind, withServices } from './check.mjs';
 import { copyOf } from './copy.mjs';
 import { cannotStart, hold, release } from './own.mjs';
 import { elsewhere } from './remote.mjs';
@@ -108,13 +108,16 @@ async function main(args) {
   const copy = copyOf(top);
   try {
     const held = hold();
-    return await tryAll(copy, rules).catch(async (e) => {
-      if (!held.size || e.exit) throw e;
-      release(); // what a run left in the shared database may be the reason: once more, with a new one for every run
-      console.log('prove: once more, each run with new containers. The answers above do not count.');
-      await mustPass(copy, [...new Set(rules.flatMap((rule) => rule.tests))]);
-      return tryAll(copy, rules);
-    });
+    const all = [...new Set(rules.flatMap((rule) => rule.tests))];
+    return await withServices(top, all, () =>
+      tryAll(copy, rules).catch(async (e) => {
+        if (!held.size || e.exit) throw e;
+        release(); // what a run left in the shared database may be the reason: once more, with a new one for every run
+        console.log('prove: once more, each run with new containers. The answers above do not count.');
+        await mustPass(copy, all);
+        return tryAll(copy, rules);
+      }),
+    );
   } finally {
     release();
     copy.end();

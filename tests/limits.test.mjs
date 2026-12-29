@@ -33,7 +33,7 @@ test("no needless wait, no program of the developer's PC is touched, and a rule 
   const runner = read('agents', 'runner.md'), after = page.slice(page.indexOf('**5. Fix once.**'), page.indexOf('**6. Hand over**'));
   assert.match(after, /reviewer who is ready first[^]*waits for the two reviewers and for a `check`[^]*in one message[^]*`check`;[^]*`prove`[^]*brief --again[^]*the runner/);
   assert.match(after, /one commit:[^]*another one covers it goes out[^]*the runner found by then[^]*the last `check` and `prove` in one message[^]*access, money or saved data[^]*the test comes back/);
-  assert.match(page, /\*\*6\. Hand over\*\*, as soon as the second read is closed and the last `check` is green\. Nobody waits for the runner[^]*still fixed, with its test/);
+  assert.match(page, /\*\*6\. Hand over\*\*, as soon as the second read is closed and the last `check` is green\. They said push already\? Then push now[^\n]*Nobody waits for the runner[^]*still fixed, with its test/);
   assert.match(page, /nobody starts, installs or closes a program/); assert.match(runner, /start, install and close no program/);
   assert.match(runner, /Three minutes on the same problem: take another way\. Six minutes: stop[^]*main example first[^]*answer at once/);
   assert.match(page, /tested in full once[^]*first refused[^]*one test: it uses the rule/); assert.match(page, /The guard refuses `git add -A`/);
@@ -76,7 +76,7 @@ test('the page: two sizes, the plan page with its parts in order, prove before t
   assert.match(page, /At the start of each of the six steps[^\n]*what is left, and whether you need anything/); assert.match(page, /in two calls: `git add <file> <file>`, then `git commit`/);
   assert.match(page, /\*\*Then your turn ends\.\*\*[^]*then we walk through the code\.[^]*the walk is over: push[^]*only after their word/);
   assert.match(page, /no local address, test account or password[^]*The plan stays as it was written\. One new part goes above it/); assert.match(read('agents', 'runner.md'), /the answer as it came/);
-  assert.match(page, /by itself two hours after the last commit or `app wait`/);
+  assert.match(page, /by itself when the commit is pushed, or two hours after the last commit or `app wait`/);
   assert.match(page, /two nearest test files are the measure/); assert.match(read('agents', 'reviewer-one.md'), /AGENTS\.md[^]*What can go:/);
   assert.ok(page.indexOf('Run `prove`') > 0 && page.indexOf('Run `prove`') < page.indexOf('**5. Fix once.**'), 'prove comes with the first check');
 });
@@ -87,9 +87,9 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs[^]*take nothing out[^]*<remote> app fill \[<service>\] <file>`, never by a restart/);
   assert.match(runner, /signin\.mjs[^]*see it before the plan[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 368,000 characters, as Prettier formats them at 140 columns, and the tests under 241,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 368_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 241_000, String(size('tests')));
+test('scripts and hook together stay under 378,000 characters, as Prettier formats them at 140 columns, and the tests under 246,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 378_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 246_000, String(size('tests')));
 });
 test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
   assert.match(page, /\| Part 1 \|[^]*hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);

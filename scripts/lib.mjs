@@ -68,8 +68,16 @@ export function commitsOnlyIn(cwd, commits, others, ...more) {
 }
 /** The name of a file as git writes it. */
 export const inRepo = (top, file) => path.relative(top, path.resolve(file)).replace(/\\/g, '/');
-/** The files that are not committed, new ones too. A result counts only when there are none. */
-export const dirty = (cwd) => linesOf(cwd, ['status', '--porcelain', '--untracked-files=all']);
+/**
+ * The files that are not committed, new ones too. A result counts only when there are none. A new picture that no code names is none: a
+ * helper left it there.
+ */
+export const dirty = (cwd) =>
+  linesOf(cwd, ['status', '--porcelain', '--untracked-files=all']).filter(
+    (line) =>
+      !/^\?\? .*\.(?:png|jpe?g|webp)"?$/i.test(line) ||
+      tryGit(cwd, ['grep', '-lwF', '-e', path.basename(line.slice(3).replaceAll('"', ''))]),
+  );
 
 /** The shared branch this work left, and at which commit: the nearest one on origin. */
 export function baseOf(cwd, commit = 'HEAD') {
@@ -648,6 +656,8 @@ export function unreadChange(cwd) {
   return `Changed after the second read, and nobody read it: ${differing(cwd, last.tree, tree).join(', ')}.${late.length ? ` It fixes note ${late.join(', ')}.` : ''}`;
 }
 
+/** Where git looks for the tests and what they are built on. */
+export const TEST_PLACES = [':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*'];
 /** How code reads a setting from its environment; the last word is its name. */
 export const READS = '(GetEnvironmentVariable\\("|process\\.env\\.|environ(\\.get)?[[(]["\']|getenv\\(["\'])[A-Za-z0-9_]+';
 export const win = process.platform === 'win32';

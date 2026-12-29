@@ -636,12 +636,24 @@ const hasAnswered = (since) =>
     ),
   );
 
+/** Did the developer say push, in whatever language, after this time? Their last word about it counts, and a question is none. */
+const saidPush = (since) =>
+  typedAfter(since)
+    .filter((text) => PUSH_WORD.test(text) && !/[?؟]\s*$/.test(text))
+    .slice(-1)
+    .some((text) => !NO_PUSH.test(text));
+const PUSH_WORD = /(?<!\p{L})(?:push|pushed|بوش|ارفع(?:ها|ه|وا)?|ادفع(?:ها|ه)?)(?!\p{L})/iu,
+  NO_PUSH = /\b(?:not|no|never|don'?t|without|before|until|wait)\b|(?<!\p{L})(?:لا|ما|مو|لين|قبل|بدون|انتظر)(?!\p{L})/iu;
+
 /** Refuses while HEAD needs something. Else it gives the last line of the question. */
 function evidence(missing, refs) {
   const accepted = lib.readJson(lib.acceptFile(here, lib.treeOf(here))) ?? {},
     open = [],
-    plain = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
+    plain = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim(),
+    { at: handedOver, planned } = lib.readJson(lib.gateFile(here)) ?? {},
+    hasWord = planned > 0 && saidPush(planned); // said once is enough, also before the hand-over
   for (const p of lib.openPoints(here, refs)) {
+    if (p.id === 'done' && hasWord) continue;
     const a = accepted[p.id],
       words = plain(a?.words ?? ''),
       typed = (text) => plain(text) === words || (words.length >= 10 && plain(text).includes(words));
@@ -649,8 +661,7 @@ function evidence(missing, refs) {
     else missing.push(`${p.what}. Do: ${p.how}`);
   }
   // At the end of a turn the developer sees the whole hand-over, before a question only its first line.
-  const handedOver = lib.readJson(lib.gateFile(here))?.at;
-  if (handedOver && !hasAnswered(handedOver))
+  if (handedOver && !hasWord && !hasAnswered(handedOver))
     missing.push(
       'the developer has written nothing since the hand-over. Do: end your turn with the last message that `review done` printed, and wait for their word',
     );
