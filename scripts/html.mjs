@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, textOf } from './lib.mjs';
 
-const HEAD = `<meta charset="utf-8">\n<style>\n${textOf(ROOT + '/page.css').replace(/{font:(\w+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
+const headOf = (look) =>
+  `<meta charset="utf-8">\n<style>\n${textOf(`${ROOT}/${look}.css`).replace(/{font:([\w-]+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
 const LIST = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
 const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s()]+)\)|[^`!*[]+|./g;
 /** The path of a file: its folder and its name, maybe with a line. */
@@ -135,8 +136,8 @@ export function partOf(lines, number) {
 /** The cells of a table row. `\|` and a bar in code are no border. */
 export const cellsOf = (line) => (line.trim().match(/(?:\\.|`[^`]*`|[^|])+/g) ?? []).map((cell) => cell.trim());
 
-/** Gives the page. Picture paths start at one of the folders. */
-export function pageOf(markdown, ...folders) {
+/** Gives the page, in one of the two looks. Picture paths start at one of the folders. */
+export function pageOf(markdown, look, ...folders) {
   function picture(name, file) {
     const from = folders.map((folder) => path.resolve(folder, file)).find((f) => fs.existsSync(f)),
       type = /\.(png|jpe?g|gif|webp)$/i.exec(file)?.[1];
@@ -370,5 +371,5 @@ export function pageOf(markdown, ...folders) {
   }
   const title = markdown.split('\n')[0].replace(/^#+ /, ''),
     lines = markdown.split(/\r?\n/);
-  return `<!DOCTYPE html>\n${tag('html', own, `${HEAD}\n<title>${esc(title)}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
+  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(look)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
 }

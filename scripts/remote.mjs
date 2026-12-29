@@ -175,7 +175,9 @@ export async function elsewhere(kind, args, more = {}) {
     const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*']).match(/\w+$/gm);
     const base = { ...lib.baseOf(top), into: lib.intoOf(top) },
       inState = (name) => path.join(lib.stateDir(top), name),
-      kept = ['commands.json', `check-${lib.lastPassed(top, base.sha)}.json`].filter((name) => fs.existsSync(inState(name)));
+      kept = ['commands.json', ...[lib.lastPassed(top, base.sha), lib.treeOf(top)].map((tree) => `check-${tree}.json`)].filter((name) =>
+        fs.existsSync(inState(name)),
+      );
     if (kind === 'run' && !more.beside)
       console.log('run: on the second PC, with the last commit. It ends there when this command ends here.');
     const said = await ssh(to, `node "${to.tool}" there`, {

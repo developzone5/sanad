@@ -99,8 +99,9 @@ After it, watch CI in the background: `gh pr checks <number> --watch`. The rest 
 
 `check` is `node "{root}/scripts/check.mjs"`. `review`, `prove` and `remote` lie beside it. Run them from the project folder. Run `check` and `prove` in the background and set no time limit: they end by themselves.
 
-- `check` builds, lints, checks types and runs the tests of what changed since the last check that passed. It counts only for the code you committed. `check --only <test file> ...` runs just these files and does not count for a push.
+- `check` builds, lints, checks types and runs the tests of what changed since the last check that passed. It counts only for the code you committed. It failed? The next `check` of the same code runs only what did not pass. `check --only <test file> ...` runs just these files and does not count for a push.
 - `review brief` prepares the first read, `--small` for one reviewer, and prints how to start each. `review brief --again` prepares the second. Did the shared branch move on? Each brief says so, with the way to read the two together.
+- `review tech` prints the form of a technical plan (خطة تقنية), and `review tech <file>` makes its page: what the back-end and the front-end each do, how they speak with each other, and which technology and why. Make it only when the developer asks for it, before the plan of step 2. It is for the colleagues: they agree on it before anybody builds. The plan then follows it.
 - `review answer <n> fixed`, or `answer <n> refused "<file>:<line> <why>"`, for every note. The file is one of the project, with its whole path, or `plan.md` or `ticket.md`.
 - `review accept <n|check|read|one|base> "<their words>"` leaves a point open, because the developer typed so.
 - `prove <access|money|data|migration> <file>:<first line>-<last line>` proves one rule or several: give all of them in one call. The first word says what they protect; any other rule needs no `prove`. `--with "<code>"` puts other code in the place of the rule before it. It runs the tests of this branch; `--wide` also the nearest others.

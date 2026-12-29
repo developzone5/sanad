@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
 const USAGE = `plan <file> [<file with the ticket and the developer's words>] | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
-read [<file with the answers of the reader>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
+tech [<file with a technical plan>, else its form is printed] | read [<file with the answers of the reader>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
 answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read|one|base> "<words the developer typed>"`;
 import fs from 'node:fs';
 import path from 'node:path';
@@ -58,10 +58,11 @@ const keep = (text, to) => {
 const writePage = (name, text, ...pictures) => {
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(`${folder}/${name}.md`, text + '\n');
-  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, ...pictures));
+  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, name === 'tech' ? name : 'page', ...pictures));
   return pathToFileURL(`${folder}/${name}.html`).href;
 };
 const promptOf = (name) => textOf(`${lib.ROOT}/agents/reviewer-${name}.md`).replace(/^---[^]*?\n---\s+/, '');
+const LOCAL = /(?:localhost|127\.0\.0\.1):\d|\/\/(?:localhost|127\.0\.0\.1)/;
 /** The lines that git gives, with every file name as it is. */
 const list = (args) => lib.linesOf(top, args);
 
@@ -536,7 +537,7 @@ function plan(from, ticket) {
     /** The table of a split: each row begins with the number of its part. */
     parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
     faults = [
-      /(?:localhost|127\.0\.0\.1):\d|\/\/(?:localhost|127\.0\.0\.1)/.test(text) && 'it holds a local address. Take it out',
+      LOCAL.test(text) && 'it holds a local address. Take it out',
       !examples(text).includes('E1') && 'its examples have no number. Begin each row of their table with E1, E2 and so on',
       gaps?.length && text === textOf(planFile) && 'nothing changed, and the reader could not answer: ' + gaps.join('; '),
       ...lacksOf(text),
@@ -553,6 +554,42 @@ function plan(from, ticket) {
   });
   writePage('plan', text, path.dirname(from));
   say(gaps ? `Kept: ${planPlaces}${gaps.length ? '\n' + GIVE : ''}` : `Kept: ${planFile}\nNobody gets its page yet. ${READER}`);
+}
+/** The technical plan: one page on which the front-end and the back-end agree before they build. */
+function tech(from) {
+  if (!from) return say(textOf(lib.ROOT + '/tech.md'));
+  const text = given(from),
+    parts = text.split(/^(?=## )/m),
+    [head, ...rest] = parts,
+    sides = rest.filter((part) => /^## .*(?:front|back|فرونت|باك) ?-?(?:end|اند)/i.test(part)),
+    tables = (part) => part.split('\n').filter((line) => /^\s*\|/.test(line) && !/^[\s:|-]*$/.test(line)),
+    tracked = list(['ls-files']),
+    isThere = (f) => tracked.some((it) => it === f || it.endsWith('/' + f)),
+    faults = LOCAL.test(text) ? ['it holds a local address. Take it out'] : [];
+  if (!/^# .*\p{L}{2}.*\n+.*\p{L}{2}/u.test(head))
+    faults.push('it begins with # <what the task does>, and below it one sentence: what a person can do then');
+  if (!sides.length) faults.push('it has no part of a side: ## back-end or ## front-end (## باك اند، ## فرونت اند)');
+  if (sides.length > 1 && !/^`(?:GET|POST|PUT|PATCH|DELETE|WS) \S+`\s*$/m.test(text))
+    faults.push('two sides, and no request between them stands in it: a line `GET /path`, below it the table of what goes and what comes');
+  for (const part of sides) {
+    const name = part.split('\n')[0].slice(3),
+      jobs = part.split('\n').filter((line) => /^- /.test(line)),
+      bare = tables(part)
+        .slice(1)
+        .filter((line) => cellsOf(line).length !== 3 || !isFull(cellsOf(line)) || !/^\*\*.+\*\* `.+`$/.test(cellsOf(line)[0])),
+      lost = jobs.flatMap((line) =>
+        /new|جديد/i.test(line) ? [] : [...line.matchAll(/`([^`\s]+\.\w+)`/g)].map((m) => m[1]).filter((f) => !isThere(f)),
+      );
+    if (!jobs.length || jobs.some((line) => !/^- \*\*.+\*\* .*`[^`]+`/.test(line)))
+      faults.push(`${name}: its jobs, each a line - **what it does** \`<file>\``);
+    if (tables(part).length < 2 || bare.length)
+      faults.push(
+        `${name}: its decisions, each | **the decision** \`<technology>\` | why | the other way, and why not |${bare.length ? '. Not so: ' + bare[0].slice(0, 80) : ''}`,
+      );
+    if (lost.length) faults.push(`${name}: the project has no ${lost.join(', ')}. A new file says so: (new), (جديد)`);
+  }
+  if (faults.length) fail('the technical plan is not kept:\n- ' + faults.join('\n- '));
+  say(`Kept. Give the developer this link, and nothing else: ${writePage('tech', text)}`);
 }
 /** Takes in the answers of the reader. */
 function read(from) {
@@ -717,7 +754,7 @@ function answerPage(from) {
 
 if (!pr && process.env.SANAD_THERE === undefined)
   process.on('exit', (code) => stamp(top, { tool: 'review', what: args[0] ?? '', from: began, to: Date.now(), code }));
-const commands = { plan, read, brief, add, answer, accept, show, done },
+const commands = { plan, tech, read, brief, add, answer, accept, show, done },
   [command, ...rest] = args;
 try {
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);

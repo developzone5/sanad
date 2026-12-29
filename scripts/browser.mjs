@@ -134,7 +134,10 @@ async function wrongPage({ path: at, shows }, others) {
   }
   if (placeOf(page.url()) !== placeOf(at)) return 'it leads to ' + placeOf(page.url());
   const same = others.find((it) => it.at !== placeOf(at) && plain(it.text).includes(words));
-  return same ? `the words "${shows}" stand on ${same.at} too, so they do not show that this page came` : '';
+  if (!same) return '';
+  const own = (await textNow()).split('\n').map((line) => line.trim()),
+    only = own.filter((line) => /\p{L}{3}/u.test(line) && line.length < 60 && !others.some((it) => plain(it.text).includes(plain(line))));
+  return `the words "${shows}" stand on ${same.at} too, so they do not show that this page came. Only this page says: ${only.slice(0, 5).join(' | ') || 'nothing'}`;
 }
 
 /**

@@ -230,6 +230,10 @@ git config --global sanad.language "Simple Arabic, short sentences"
 
 The terminal stays in short English.
 
+### A technical plan for two sides
+
+Do you build the back-end and a colleague the front-end? Ask for a technical plan before the work: "Make a technical plan for this ticket". You get one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. Sanad checks that every file in it is really there.
+
 ### A second PC
 
 It keeps your own PC free. The checks, the tests and the app run there, on the last commit. You open the app on your own PC as before.
@@ -732,6 +736,10 @@ git config --global sanad.language "Simple Arabic, short sentences"
 </div>
 
 وتبقى نافذة الأوامر بإنجليزية قصيرة.
+
+### خطة تقنية لطرفين
+
+هل تبني الباك اند وزميلك يبني الفرونت اند؟ اطلب خطة تقنية قبل العمل: «سوّ خطة تقنية لهذه المهمة». تحصل على صفحة واحدة ترسلها: ماذا يفعل كل طرف، والطلب بينهما، وكل قرار تقني مع سببه والبديل الذي لم نختره. ويتأكد سند أن كل ملف فيها موجود فعلًا.
 
 ### جهاز ثانٍ
 
