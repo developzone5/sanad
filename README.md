@@ -234,7 +234,7 @@ The terminal stays in short English.
 
 Before the plan you see the fault yourself: a link into the app as it is now, the login, two clicks. Whoever saw it understands the plan.
 
-Do you build the back-end and a colleague the front-end? Then you get a technical plan beside the plan, one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. It also comes when a task brings a new request, table or cache. For any other task say "Make a technical plan". Sanad checks that every file in it is really there.
+Do you build the back-end and a colleague the front-end? Then you get a technical plan beside the plan, one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. The button in the corner of each page changes between dark and light, and keeps your choice. The technical plan also comes when a task brings a new request, table or cache. For any other task say "Make a technical plan". Sanad checks that every file in it is really there.
 
 ### A second PC
 
@@ -746,7 +746,7 @@ git config --global sanad.language "Simple Arabic, short sentences"
 
 قبل الخطة ترى الخطأ بنفسك: رابط الموقع كما هو الآن، والدخول، وضغطتان. ومن رأى الخطأ فهم الخطة.
 
-هل تبني الباك اند وزميلك يبني الفرونت اند؟ تأتيك مع الخطة خطة تقنية، صفحة واحدة ترسلها: ماذا يفعل كل طرف، والطلب بينهما، وكل قرار تقني مع سببه والبديل الذي لم نختره. وتأتي أيضًا إذا كان في المهمة طلب جديد أو جدول أو كاش. وفي غيرها قل: «خطة تقنية». ويتأكد سند أن كل ملف فيها موجود فعلًا.
+هل تبني الباك اند وزميلك يبني الفرونت اند؟ تأتيك مع الخطة خطة تقنية، صفحة واحدة ترسلها: ماذا يفعل كل طرف، والطلب بينهما، وكل قرار تقني مع سببه والبديل الذي لم نختره. والزر في زاوية كل صفحة يبدّل بين الغامق والفاتح ويتذكر اختيارك. وتأتي الخطة التقنية أيضًا إذا كان في المهمة طلب جديد أو جدول أو كاش. وفي غيرها قل: «خطة تقنية». ويتأكد سند أن كل ملف فيها موجود فعلًا.
 
 ### جهاز ثانٍ
 

@@ -1,0 +1,12 @@
+<button id="look" type="button" aria-label="فاتح أو غامق, light or dark"></button>
+<script>
+(() => {
+  const root = document.documentElement, dark = matchMedia('(prefers-color-scheme: dark)');
+  const kept = (...look) => { try { return look.length ? localStorage.setItem('sanad-look', look[0]) : localStorage.getItem('sanad-look') } catch { return null } };
+  root.style.colorScheme = { light: 'light', dark: 'dark' }[kept()] ?? '';
+  document.getElementById('look').addEventListener('click', () => {
+    const now = root.style.colorScheme || (dark.matches ? 'dark' : 'light');
+    kept((root.style.colorScheme = now === 'dark' ? 'light' : 'dark'));
+  });
+})();
+</script>

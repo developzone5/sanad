@@ -55,16 +55,16 @@ The tests, few and enough:
 **4. Review, check, prove and try, all at once.** When the product code is written, commit it. .NET: build that commit with `check --warm <its files>`. Then start the reviewers and tell the runner. Write the tests while they read. Commit only them, so the app stays up, then run `check`.
 - Run `prove` as soon as the tests are committed, only for access, money, saved data and migrations: in one message with `check` when a second PC is there, else right after it. It takes the rule out in a throwaway copy, and a test must fail.
 - Reviewer one asks: did it do the job, everywhere? Reviewer two asks: what breaks it? A Small task has one reviewer for both.
-- The runner tries each example and says what it saw. You judge. It stops at the first fault and tells you: send it on with the rest at once. A changed page: hold it against the design, or the nearest page when there is none, by its code: parts, colors, sizes, spacing, right to left and a narrow window when the project supports them. Fix a difference, or name it in the hand-over. What nobody could try goes on the developer's list by name.
+- The runner tries each example and says what it saw. You judge. It tells you a fault of the main example at once, and all others together in one answer. A changed page: hold it against the design, or the nearest page when there is none, by its code: parts, colors, sizes, spacing, right to left and a narrow window when the project supports them. Fix a difference, or name it in the hand-over. What nobody could try goes on the developer's list by name.
 
-**5. Fix once.** Begin with the notes of the reviewer who is ready first. A reviewer hands in its own report, and `review show` gives you all of it. Its answer is the report itself? Save it at once with `review add`, word for word. The `Check` lines are the first thing to read, before any code is opened. A rule of the plan, or a value that decides, without a line there: ask that reviewer for it. It hands in only the new lines, until the second read begins. Then open the code of every note. Real: fix it. Not real: refuse it, and name the `<file>:<line>` that proves it. Only the code, the ticket or the plan prove a note wrong, never "harmless" or "it works anyway". A line marked `Ask` is a question for the developer: pass it on, it stops nothing. A fault marked `Outside` is older than this change or not in the ticket: do not fix it, tell the developer in one line. A fix extends a test that is there, when one fits; a new test only when none does. All fixes go into one commit. It waits only for the two reviewers, never for `prove` or the runner.
+**5. Fix once.** Begin with the notes of the reviewer who is ready first. A reviewer hands in its own report, and `review show` gives you all of it. Its answer is the report itself? Save it at once with `review add`, word for word. The `Check` lines are the first thing to read, before any code is opened. A rule of the plan, or a value that decides, without a line there: ask that reviewer for it. It hands in only the new lines, until the second read begins. Then open the code of every note. Real: fix it. Not real: refuse it, and name the `<file>:<line>` that proves it. Only the code, the ticket or the plan prove a note wrong, never "harmless" or "it works anyway". A line marked `Ask` is a question for the developer: pass it on, it stops nothing. A fault marked `Outside` is older than this change or not in the ticket: do not fix it, tell the developer in one line. A fix extends a test that is there, when one fits; a new test only when none does. All fixes go into one commit, with the faults that the runner has told by then. It waits for the two reviewers and for the `check` that runs, never for `prove`. **Never stop a `check` that runs**, for a small fix neither: stopped, all its time is lost; when it ended, the next one tests only what changed since.
 As soon as it is made, start these in one message. None waits for another:
 - `check`;
 - `prove`, only for a rule that a fix changed;
 - the second read, `review brief --again`: one reviewer reads the fixes, the notes you refused, and all tests of the branch as one set. A refusal stands only when that reviewer agrees;
 - the runner, with the examples that a fix touches: it tries only these again.
 
-There is no third round. All that the second read asks for goes into one commit:
+There is no third round. When the running `check` has ended, all that the second read asks for goes into one commit:
 - a test that it names because another one covers it goes out;
 - a new or still open Blocker or Bug is fixed with its test. So is a fault that the runner found by then. What you cannot fix goes to the developer, with your recommendation;
 - any other `Small` note stays as it is and stands in the hand-over.
@@ -124,11 +124,12 @@ Read the ticket that it names in its title, branch or text (`gh pr view <number>
 - A note that is not real is refused with its proof, as in step 5: `review answer <n> refused "<file>:<line> <why>" --pr <number>`. Nobody reads a refusal again, so be sure.
 - `review done --pr <number> <file>` makes the page with everything: all notes, the refused ones with their proof, all questions, the `Check` lines, and from the file the comments of colleagues with your verdict. So nothing disappears.
 - The answer is short. No plan, no build, no tests. It is in the language of the one who asked; in a terminal it is English, as rule 8 says:
-  - the first line: the verdict that `review done` printed, **Merge** or **Do not merge yet**, and why, in one sentence. It is never your own guess: only a Blocker or a Bug that stands stops the merge, never a `Small` or an `Outside` one. A fault that a colleague named, that is still open and is no small one, stops it too;
-  - at most five faults, the worst first, one line each: what goes wrong, in simple words, with file and line;
-  - at most three questions;
-  - the last line: how many small notes there are, and where the rest stands, the link of the page.
-- A bot answers in exactly this form. Its reader cannot open a file on this PC, so there the last line offers to list the rest.
+  - ten lines at most, about 15 words each, everyday words, no file names: they stand on the page. The first line: the verdict that `review done` printed, **Merge** or **Do not merge yet**, and why, in one sentence. It is never your own guess: only a Blocker or a Bug that stands stops the merge, never a `Small` or an `Outside` one. A fault that a colleague named, that is still open and is no small one, stops it too;
+  - one line for each comment of the developer or a colleague: **Fixed** or **Not fixed**, and what a user sees;
+  - at most three other faults of this change, the worst first, one line each: what goes wrong for whom. What is older, or not in the ticket, never touches the verdict: it stands below, under **Outside the ticket**, three lines at most;
+  - one question at most, with your recommendation;
+  - the last line: how many small notes there are, and the link of the page. It can be merged: add one friendly sentence that they can paste as their approval.
+- A bot answers in this form too, but names file and line of each fault. Its reader cannot open a file on this PC, so there the last line offers to list the rest.
 
 ## The rules
 

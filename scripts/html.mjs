@@ -380,5 +380,5 @@ export function pageOf(markdown, isTech, ...folders) {
   }
   const title = markdown.split('\n')[0].replace(/^#+ /, ''),
     lines = markdown.split(/\r?\n/);
-  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(isTech)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
+  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(isTech)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${textOf(ROOT + '/look.html')}${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
 }
