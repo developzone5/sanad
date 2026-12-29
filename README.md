@@ -288,8 +288,8 @@ One small script per project starts its app: `start.mjs` in Sanad's folder for t
 ```js
 // ports: page server db testdb
 export default async ({ port, service, program, answers, sh, tests, say, docs }) => {
-  const database = async (name) => {
-    const id = await service(name, `-p 127.0.0.1:${port[name]}:5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=try postgres:17`); // as for docker run
+  const database = async (name, how) => {
+    const id = await service(name, `-p 127.0.0.1:${port[name]}:5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=try postgres:17`, how); // as for docker run
     await answers(() => sh(`docker exec ${id} pg_isready -h 127.0.0.1`)); // a function that says true, or an address
   };
   tests({ TEST_DB: `postgres://postgres:try@127.0.0.1:${port.testdb}/postgres` }); // the settings that the tests need
@@ -299,7 +299,7 @@ export default async ({ port, service, program, answers, sh, tests, say, docs })
   await Promise.all([
     database('testdb'),
     // builds at once, and runs when what it needs is there
-    program('server', { cwd: 'api', files: /^api\//, needs: database('db'), build: 'npm run build', run: 'npm start', env, url: server + '/health' }),
+    program('server', { cwd: 'api', files: /^api\//, needs: database('db', { keep: true }), build: 'npm run build', run: 'npm start', env, url: server + '/health' }),
     // the name that the code of the page reads for the address of its server
     program('page', { cwd: 'web', run: `npx vite --port ${port.page} --strictPort`, env: { VITE_API_URL: server }, url: page }),
   ]);
@@ -329,6 +329,8 @@ service('server', `-p 127.0.0.1:${port.server}:80 --add-host host.docker.interna
 }),
 ```
 
+- `keep: true` makes the first data of a database once. The first start builds its tables and its data as always, then Sanad keeps a copy on the PC where the app runs. Each later start, of any task, takes a fresh copy of it in seconds. The copy is made again when the start file, the data kept with `--always`, or a migration, seed or schema file changes. So what fills the database in the start file does nothing when its rows are there.
+- `--tmpfs` names the folder of the data. Sanad puts it into a volume of the container: the data stays when Docker starts again, and goes with the container.
 - The first line names the ports. Their numbers are free ones, and other ones for each task.
 - All starts at once in one `Promise.all`; `needs` holds back only what must wait.
 - A new commit builds and starts again only what has `files` that it changed. A page server takes new files by itself, so it has none.
@@ -812,6 +814,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 - فيه قيم مؤقتة فقط، وكل اتصال يبقى على جهازك أو يُغلق.
 - عنوان الخادم يُكتب للصفحة فيه، بالاسم الذي يقرؤه كود الصفحة. فلا يغلبه أي ملف أسرار في المشروع.
 - في النهاية تُحذف كل حاوية وكل صورة بُنيت هنا.
+- تُبنى قاعدة بيانات التطبيق وبياناتها الأولى مرة واحدة، ثم يحفظ سند نسخة جاهزة منها. تبدأ كل مهمة بعدها من نسخة نظيفة خلال ثوانٍ. وتُبنى من جديد فقط إذا تغيّرت الجداول أو البيانات الأولى.
 - تدخل بيانات التجربة إلى قاعدة بيانات التطبيق وهو يعمل، دون إعادة تشغيل. ولا تدخل أبدًا إلى قاعدة الاختبارات أو عنوان آخر. وتعود وحدها عندما يبدأ التطبيق من جديد.
 
 ### ملف الدخول
