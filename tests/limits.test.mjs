@@ -31,7 +31,7 @@ test('no script, helper, README or SANAD.md names Codex any more, only what the 
 });
 test("no needless wait, no program of the developer's PC is touched, and a rule is tested in full once", () => {
   const runner = read('agents', 'runner.md'), after = page.slice(page.indexOf('**5. Fix once.**'), page.indexOf('**6. Hand over**'));
-  assert.match(after, /reviewer who is ready first[^]*waits only for the two reviewers, never for `prove` or the runner[^]*in one message[^]*`check`;[^]*`prove`[^]*brief --again[^]*the runner/);
+  assert.match(after, /reviewer who is ready first[^]*waits for the two reviewers and for the `check`[^]*in one message[^]*`check`;[^]*`prove`[^]*brief --again[^]*the runner/);
   assert.match(after, /one commit:[^]*another one covers it goes out[^]*the runner found by then[^]*the last `check` and `prove` in one message[^]*access, money or saved data[^]*the test comes back/);
   assert.match(page, /\*\*6\. Hand over\*\*, as soon as the second read is closed and the last `check` is green\. Nobody waits for the runner[^]*still fixed, with its test/);
   assert.match(page, /nobody starts, installs or closes a program/); assert.match(runner, /start, install and close no program/);

@@ -129,7 +129,7 @@ test('a change that very many tests name runs the nearest first, the rest is for
   for (let i = 0; i < 70; i++) cs[`T/Page${i}Tests.cs`] = `class Page${i}Tests { [Fact] LateRule x; }`;
   const net = jobs(newRepo({ files: cs }), 'App/Late.cs');
   assert.match(net.cmds.at(-1), /--filter FullyQualifiedName~LateRuleTests --logger/); assert.equal(net.plan.left.length, 70);
-  // The command names classes, not files, and Windows takes about 8,000 characters.
+  // Windows takes about 8,000 characters.
   const many = jobs(newRepo({ files: { ...Object.fromEntries(Object.entries(cs).filter(([name]) => !/Page/.test(name))), 'T/LateRuleTests.cs': Array.from({ length: 300 }, (_, i) => `class LateRuleNumber${i}Tests { [Fact] LateRule x; }`).join('\n') } }), 'App/Late.cs').cmds.filter((c) => /^dotnet test/.test(c));
   assert.ok(many.length > 1 && many.every((c) => c.length < 6500), String(many.map((c) => c.length))); assert.equal(many.join().match(/~LateRuleNumber\d+Tests/g).length, 300);
 });
@@ -319,7 +319,7 @@ ${codeOf('اليوم القديم', '   + two // يوم 10\n')}   ✔ رفض ا�
 |---|---|---|
 ${EXAMPLES}`;
 const planOf = (text, plan = PLAN) => file(text + '\n' + plan);
-const pageIn = (dir) => fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'plan.html'), 'utf8'), keptPage = async (text, dir = newRepo()) => { await says(review(dir, 'plan', file(text)), /Kept: /, 0); return pageIn(dir); };
+const pageIn = (dir) => fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'plan.html'), 'utf8').replace(fs.readFileSync(new URL('../look.html', import.meta.url), 'utf8'), ''), keptPage = async (text, dir = newRepo()) => { await says(review(dir, 'plan', file(text)), /Kept: /, 0); return pageIn(dir); };
 const review = (dir, ...args) => run('scripts/review.mjs', args, { cwd: dir });
 const briefOf = (r) => fs.readFileSync(/Read the brief (\S+)/.exec(r.out)[1], 'utf8');
 /** One command of review, and what it must say. */
@@ -522,7 +522,6 @@ test('a pull request that exists: both briefs hold its ticket and its commit, an
   const dir = newRepo({ files: NODE });
   lateAfter(dir, 9); const head = sh(dir, 'rev-parse', 'HEAD');
   sh(dir, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head'); sh(dir, 'switch', '-q', '-C', 'fix/a', 'main');
-  // Inside the script, because Windows starts no script by the name gh.
   write(temp, 'gh.mjs', `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const real = child.spawnSync, stdout = JSON.stringify({ title: 'TICKET-7', body: 'The words of the author', baseRefName: process.env.PR_BASE, headRefOid: '${head}' });
