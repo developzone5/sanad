@@ -1,5 +1,5 @@
-// app.mjs: called by remote.mjs. With "wait" it waits until the app of this folder answers on the last commit. With "fill" it puts the
-// data that it is given into a database of the running app. Else it runs the start file of the project (README.md shows its form) and
+// app.mjs: called by remote.mjs. "wait": until the app of this folder answers on the last commit. "fill": puts data into a database of
+// the running app. Else it runs the start file of the project (README.md shows its form) and
 // keeps the app up until the command that started it ends, or for two hours after the last commit or "wait".
 import fs from 'node:fs';
 import os from 'node:os';
@@ -148,7 +148,7 @@ function fillAgain(which, only) {
 const MEMORY = /--tmpfs[ =](\/[^\s:]+)\S*/;
 /** The files that say how a database looks and what stands in it at first. */
 const SHAPES = /migrat|seed|schema|fixture|initiali[sz]|demo|\.(?:sql|prisma)$/i;
-/** The volume with the ready copy of a database. It has another name when the start file, the kept data or one of these files changed. */
+/** The volume with the ready copy of a database. Its name changes with the start file, the kept data and these files. */
 function readyOf(name) {
   const lines = git(top, ['ls-files', '-s']).split('\n'),
     shapes = lines.filter((line) => SHAPES.test(line) && !TESTS.test(line)),
@@ -163,7 +163,7 @@ function copyReady({ id, folder }, volume, command) {
   const how = ['run', '--rm', '--user', '0', '--entrypoint', 'sh', '--volumes-from', id, '-v', volume + ':/sanad-ready', image];
   return docker([...how, '-c', command.replaceAll('{folder}', folder)]).status === 0;
 }
-/** Keeps a copy of each database whose service says `keep`, as it is now: with its tables and its first data. It stops for that moment. */
+/** Keeps a copy of each database with `keep`: its tables and its first data. It stops for that moment. */
 async function makeReady() {
   for (const [name, it] of Object.entries(app.services)) {
     if (!it.keep || it.isReady || !it.client || ofTests(app, it)) continue;
@@ -174,7 +174,7 @@ async function makeReady() {
       copyReady(it, volume, 'mkdir -p /sanad-ready/data && cp -a {folder}/. /sanad-ready/data/ && touch /sanad-ready/done');
     if (!isCopied) docker(['volume', 'rm', volume]);
     it.paused = false;
-    await answers(() => docker(['exec', '-i', it.id, 'sh', '-c', it.client], { input: 'SELECT 1;\n' }).status === 0);
+    await answers(() => docker(['exec', '-i', it.id, 'sh', '-c', it.client], { input: '' }).status === 0);
     console.log(
       `app: ${isCopied ? `a ready copy of ${name} is kept, and the next start takes it` : `no ready copy of ${name} could be made`}`,
     );
@@ -188,8 +188,7 @@ async function makeReady() {
 /**
  * A throwaway container. Gives its name. A PC may stop it when nobody uses it; then it starts again.
  * With `build` its image is made from a folder of the commit, without what git ignores. `fill`: how it takes data, for `app fill`.
- * A database lies in a volume of its container, not in memory, so its data stays when Docker starts it again. `keep`: its first data is made
- * once, and each later start takes a copy of it.
+ * `--tmpfs` becomes a volume of the container: a database keeps its data when Docker starts it again. `keep`: each start takes its ready copy.
  */
 async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill, keep: isKept } = {}) {
   const id = `${path.basename(stateDir(top))}-${path.basename(top)}-${name}`.replace(/[^\w.-]/g, ''),
@@ -238,8 +237,6 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
   const me = { id, ports, client: fill ?? client, around: fill ? undefined : around, keep: isKept, folder: database };
   app.services[name] = me;
   containers.push(id);
-  if (database && !isKept && !ofTests(app, me))
-    console.log(`app: ${name} is built again at each start. \`keep: true\` in its options makes its first data once`);
   if (build) images.push(image);
   parts.push({ name, files, begin, runs: () => up });
   await begin();
@@ -332,6 +329,11 @@ const first = headOf(),
   tests = (settings) => Object.assign(app.tests, settings);
 const { default: go } = await import(pathToFileURL(path.join(stateDir(top), 'start.mjs')));
 await go({ port, service, program, answers, sh, tests, say, docs });
+for (const [name, it] of Object.entries(app.services))
+  if (it.client && !it.keep && !ofTests(app, it))
+    say(
+      `Do now, once for this project: ${it.folder ? '' : '`--tmpfs <the folder of its data>` in the arguments and '}\`keep: true\` in the options of ${name} in the start file. Its first data is then made only once, from the next start on: do not start the app again for it`,
+    );
 fillAgain('first');
 await makeReady();
 fillAgain('rest');

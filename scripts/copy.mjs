@@ -1,5 +1,4 @@
-// copy.mjs: a throwaway copy of the project on one commit, outside the project. prove takes rules out there, and check asks there what
-// was red before the change.
+// copy.mjs: a throwaway copy of the project on one commit, outside the project, for prove and for what was red before the change.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

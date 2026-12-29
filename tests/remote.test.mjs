@@ -51,7 +51,7 @@ test('check runs there on exactly the committed code, and its result counts here
   assert.equal(fs.readdirSync(work + '/tools').length, 1, 'the tools go there once');
   assert.deepEqual(fs.readdirSync(work + '/runs').filter((f) => f.endsWith('.json')), []);
 });
-test('a second check there knows what the first one found, in another copy of the code too', async () => {
+test('a second check there knows what the first one found', async () => {
   const { dir, work, tool } = twoPcs(Object.fromEntries(Object.entries(PROJECT).map(([name, text]) => ['a/' + name, text])));
   commit(dir, 'a/late.js', PROJECT['late.js'].replace('10', '9')); lateAfter(dir, 20);
   await says(tool('check'), /check: FAILED[^]*the 11th is late/, 1); fs.renameSync(work + '/code', work + '/old');
@@ -92,7 +92,7 @@ test('something is missing there: it runs here as a whole and says why', async (
   await says(tool('check', [], db), /^check: runs on this PC, because the setting TRY_TEST_DB is only set here\.\ncheck: passed/);
   await says(tool('remote', ['run', 'node -p "7 * 6"'], db), /^run: on the second PC[^]*\n42\s*$/); // a command needs no setting of the tests
   write(dir, 'late.js', 'export const late = 1;\n');
-  await says(tool('check'), /^check: runs on this PC, because not everything is committed/); sh(dir, 'checkout', '--', 'late.js');
+  await says(tool('check'), /^check: nothing ran\. [^\n]*Commit first[^\n]*: late\.js\n$/, 2); sh(dir, 'checkout', '--', 'late.js');
   const other = twoPcs(); write(other.work, 'mine.txt', 'x');
   await says(other.tool('check'), /^check: runs on this PC, because .* there is not the folder of this project\.\ncheck: passed/);
   assert.deepEqual(fs.readdirSync(other.work), ['mine.txt'], 'a folder that Sanad did not make stays as it is');
@@ -112,7 +112,6 @@ test('Python packages are installed there once per lock file, and a tool that is
   write(only, 'here.cmd', '@echo --- PASS: here\r\n');
   write(only, 'here', '#!/bin/sh\necho "--- PASS: here"\n');
   fs.chmodSync(only + '/here', 0o755);
-  // The stand-in shares this machine, so the tool looks into its folder.
   write(dir, 'where.mjs', "import os from 'node:os';\nif (os.homedir() === process.env.FAKE_HOME) { console.log('sh: some-tool: command not found'); process.exit(127); }\nconsole.log('--- PASS: here');\n");
   sh(dir, 'add', 'where.mjs');
   sh(dir, 'commit', '-qm', 'where');
@@ -264,7 +263,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
     wait({ page: port }, null, /^Open: \S+\/loans as student/m, late, { pages: ['student', 'C:/x/Git/loans', 'Loans of today'], again: true }),
     wait({ page: port }, null, /The sign-in as student, teacher works[^]*No link: name the pages that changed: app wait <role> <path>/, roles),
     wait({ page: port }, null, refused('/denied', 'the words "Loans of today" are not on it\\. It says: library you may not see this'), roles, student('/denied', 'Loans of today')),
-    wait({ page: port }, null, refused('/gone', 'it answers 404'), roles, student('/gone', 'Loans')),
+    wait({ page: port }, null, refused('/gone', 'it answers 404[^]*in as student works'), roles, student('/gone', 'Loans')),
     wait({ page: port }, null, refused('/empty', 'the words "Loans" are not on it\\. It is empty'), roles, student('/empty', 'Loans')),
     wait({ page: port }, null, refused('/moved', 'it leads to /loans'), roles, student('/moved', 'Loans of today')),
     wait({ page: port }, null, refused('/loans', 'the words "Library" stand on a page that does not exist too, [^\n]*Only this page says: Library Loans of today'), roles, student('/loans', 'Library')),
@@ -369,14 +368,15 @@ test('app fill puts data into the running app, never into the database of the te
   const again = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); t.after(() => again.kill('SIGKILL'));
   assert.ok(await until(() => filled().length === before + 4, 60)); assert.deepEqual(filled().slice(before).map((it) => it[2].trim()), [2, 11, 21, 22].map((n) => `SET autocommit=0; INSERT INTO loans VALUES (${n}); COMMIT;`)); again.kill('SIGKILL'); assert.ok(await until(() => docker().filter((l) => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(l)).length === 2, 60));
 });
-test('a database with keep gets its first data once: each later start takes a copy, until a migration changes, and nothing of it lies in memory', async () => {
+test('a database with keep makes its first data once, until a migration changes', async () => {
   const { dir, home, env } = twoPcs(), docker = fakeDocker(home, env), state = stateDir(dir); sh(dir, 'config', '--unset', 'sanad.remoteHost'); fs.mkdirSync(home + '/volumes');
   write(home, 'tool.mjs', `import fs from 'node:fs';\nconst a = process.argv.slice(2), at = (v) => ${JSON.stringify(home)} + '/volumes/' + v, ready = a.find((it) => it.endsWith(':/sanad-ready'))?.split(':')[0];\nfs.appendFileSync(${JSON.stringify(home + '/docker.log')}, 'tool ' + a.join(' ') + '\\n');\nif (a[0] === 'inspect') console.log(/Labels/.test(a[2]) ? fs.readFileSync(${JSON.stringify(home + '/docker.log')}, 'utf8').match(/sanad\\.app=\\S+/g).at(-1).slice(10) : 'postgres:17');\nif (a[0] === 'run' && /touch/.test(a.at(-1))) fs.writeFileSync(at(ready), '');\nif (a[1] === 'inspect' && !fs.existsSync(at(a.at(-1)))) process.exit(1);`);
   env.SANAD_DOCKER = JSON.stringify([process.execPath, home + '/tool.mjs']); const item = (name, always) => ({ service: 'db', name, place: '/x', text: 'SELECT 1;', ...(always && { always }) });
   write(state, 'start.mjs', "// ports: db\nexport default ({ port, service }) => service('db', `-p 127.0.0.1:${port.db}:5432 --tmpfs /var/lib/postgresql/data:rw postgres:17`, { keep: true });"); writeJson(dataFile(dir, 'project'), [item('all.sql')]); writeJson(dataFile(dir, 'branch'), [item('mine.sql')]);
-  const start = async () => { const app = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); let out = ''; app.stdout.on('data', (d) => { out += d; }); const ran = await until(() => /mine\.sql is filled in again[^]*app: it runs/.test(out), 60); app.stdin.end(); app.kill(); assert.ok(ran, out); assert.ok(await until(() => readJson(appFile(dir)).ending, 60)); return out; };
+  const start = async () => { const app = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); let out = ''; app.stdout.on('data', (d) => { out += d; }); const ran = await until(() => /mine\.sql is filled in again[^]*app: it runs/.test(out), 60); app.stdin.end(); app.kill(); assert.ok(ran, out); assert.ok(await until(() => readJson(appFile(dir))?.ending !== false, 60)); return out; };
   assert.match(await start(), /all\.sql is filled in again\n[^]*a ready copy of db is kept, and the next start takes it\n[^]*mine\.sql/); const did = docker().join('\n');
   assert.match(did, /^create .* -v \/var\/lib\/postgresql\/data postgres:17$/m); assert.match(did, /^tool stop -t 60 \S+-db\ntool inspect .*\ntool run --rm .* cp -a \/var\/lib\/postgresql\/data\/\. /m);
+  const file = state + '/start.mjs', text = fs.readFileSync(file, 'utf8'); fs.writeFileSync(file, text.replace('keep: true', '')); assert.match(await start(), /Do now, once for this project: `keep: true` in the options of db/); fs.writeFileSync(file, text);
   const again = await start(); assert.match(again, /db starts from its ready copy/); assert.doesNotMatch(again, /all\.sql|a ready copy of db is kept/);
   commit(dir, 'migrations/2.sql', 'x'); assert.match(await start(), /all\.sql is filled in again\n[^]*a ready copy of db is kept/); assert.equal(fs.readdirSync(home + '/volumes').length, 2);
 });

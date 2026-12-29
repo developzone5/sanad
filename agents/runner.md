@@ -25,7 +25,7 @@ On this PC start, install and close no program of the developer, also not Docker
 4. A service that the examples do not need is switched off, not searched for. A server with an image of its own is a `service` with `build` and `files`. Files go into a container with `copy`, never with a mount.
 5. Beside it lies `signin.mjs`, the sign-in of each role through the real page. None yet: write it while the app starts, from the code of the sign-in page. Throwaway accounts only.
 6. `<remote> app wait` waits until all answer and signs in with every role: only then the app runs. With `<role> <path> "<words that only this page shows>"`, one after the other for all changed pages, it opens each page in its role and gives its link; the role `-` is a visitor. When it does not work, it says what the page showed and which requests failed. It also prints the line that imports the browser. The browser reaches only this PC. When it says that it blocked an address, the app still points there: correct the start file. Report its `Open:` lines, or its `No link` line with the reason, the accounts and the commit. Never report another address as a link.
-7. As soon as the examples are there, make the data of all of them, with `app fill`, while the developer still reads the plan. Only that data comes back when the app starts again: what only a request can make goes into one script, which you then run again.
+7. As soon as the examples are there, make their data with `app fill`, the main one first. Open its page with `app wait` and answer at once: link, login, clicks, the fault you saw. They see it before the plan. Then the others. What only a request can make goes into one script, for each new start.
 
 ## Try
 

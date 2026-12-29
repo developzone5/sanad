@@ -1,5 +1,4 @@
-// own.mjs: the project's own way to test and check one of its parts. The session finds it once, check tries it and keeps it in
-// commands.json of Sanad's state folder: { "<folder>/": { tests, before, quick, slow, compose, ci } }, and "" is the whole project.
+// own.mjs: the project's own way to test and check one of its parts. The session finds it once, check keeps it in commands.json: { "<folder>/": { tests, before, quick, slow, compose, ci } }, and "" is the whole project.
 // Commands with `docker compose run` get containers of their own here: no published port, data in memory, nothing shared.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -137,7 +136,7 @@ export function sweep(state) {
 
 /** The label on each container of an app: the process that ends it, and its PC. */
 export const APP = 'sanad.app';
-/** This PC in such a label. Windows and the Linux in it have one name, and do not see each other's processes. */
+/** This PC in such a label. Windows and the Linux in it have one name. */
 export const HERE = `${os.hostname()}/${process.platform}`;
 /** Takes down the containers of an app whose process on this PC is gone. All others stay. */
 export function sweepApps() {
@@ -176,8 +175,8 @@ function inProject(top, { type, source = '' }) {
   return inside.startsWith('..') || path.isAbsolute(inside) ? null : inside;
 }
 /**
- * Puts the code that the services mount into a volume of ours, as git knows it, new and changed files too. So no container writes
- * into the project, no .env file goes in, and Docker needs no right to read the folder. Gives the reason when it cannot.
+ * Puts the code that the services mount into a volume of ours, as git knows it, new files too. So no container writes into the project,
+ * and no .env file goes in. Gives the reason when it cannot.
  * Called again with the same `code` it sends only what changed since.
  */
 function sendCode(top, code) {
@@ -347,7 +346,6 @@ async function containers({ top, cwd, part, env, log }) {
     const why = sendCode(top, code);
     if (why) return failed(why);
   }
-  // Once, before several commands want the same database or network at the same time.
   const beside = names.filter((name) => !main.includes(name)),
     up = await compose(beside.length ? 'up -d ' + beside.join(' ') : 'create ' + main.join(' '));
   if (up.code) return failed(up.text);

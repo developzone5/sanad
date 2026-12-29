@@ -1,12 +1,12 @@
 // html.mjs: makes one page of a Markdown text. It escapes all it shows and loads nothing: the pictures stand inside the page.
 // A page with numbered parts, a plan, shows the first six and folds the others. Its signs give the colors, and the page shows words in
-// their place. Code of parts 2, 3 and 5 has its explanation beside each line, and a block named `change` shows one file from git.
+// their place. Code has its explanation beside each line, and a block named `change` shows one file from git.
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT, textOf } from './lib.mjs';
 
-const headOf = (look) =>
-  `<meta charset="utf-8">\n<style>\n${textOf(`${ROOT}/${look}.css`).replace(/{font:([\w-]+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
+const headOf = (isTech) =>
+  `<meta charset="utf-8">\n<style>\n${(textOf(ROOT + '/page.css') + (isTech ? textOf(ROOT + '/tech.css') : '')).replace(/{font:(\w+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
 const LIST = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
 const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s()]+)\)|[^`!*[]+|./g;
 /** The path of a file: its folder and its name, maybe with a line. */
@@ -41,6 +41,9 @@ const SAYS = {
 /** The row of the task that says which side changes, and how a text names each side. */
 const SIDE_ROW = /^\s*\|[\s*]*(?:Side|الجهة)[\s*:]*\|/i;
 const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
+/** Do both sides change? The row of the side names them before its colon. */
+export const isBoth = (lines) =>
+  lines.some((line) => SIDE_ROW.test(line) && Object.values(SIDES).every((side) => side.test((cellsOf(line)[1] ?? '').split(':')[0])));
 /** The class of a line that begins with a sign. */
 const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '§': 'said' };
 const GOOD = { '✔': 'good', '✘': 'bad', '+': 'good', '-': 'bad' };
@@ -136,8 +139,8 @@ export function partOf(lines, number) {
 /** The cells of a table row. `\|` and a bar in code are no border. */
 export const cellsOf = (line) => (line.trim().match(/(?:\\.|`[^`]*`|[^|])+/g) ?? []).map((cell) => cell.trim());
 
-/** Gives the page, in one of the two looks. Picture paths start at one of the folders. */
-export function pageOf(markdown, look, ...folders) {
+/** Gives the page. `isTech`: a technical plan. Picture paths start at one of the folders. */
+export function pageOf(markdown, isTech, ...folders) {
   function picture(name, file) {
     const from = folders.map((folder) => path.resolve(folder, file)).find((f) => fs.existsSync(f)),
       type = /\.(png|jpe?g|gif|webp)$/i.exec(file)?.[1];
@@ -199,6 +202,8 @@ export function pageOf(markdown, look, ...folders) {
   function row(line, name, part) {
     const [first, ...more] = cellsOf(line).map((cell) => cell.replaceAll('\\|', '|')),
       cell = (text, also = '') => tag(name, text, inline(text, true) + also);
+    if (isTech && name === 'td' && more.length === 3)
+      return `<tr>${cell(first)}${more.map((it, i) => (i < 2 ? `<td>${tiles((i ? '' : '✔ ') + it).join('')}</td>` : cell(it))).join('')}</tr>`;
     if (part === 1 && name === 'td')
       return `<tr>${cell(first.replace(/^[✘✔]\uFE0F?\s*/u, ''))}${more.map((it) => `<td>${tiles(it).join('')}</td>`).join('')}</tr>`;
     if (part < 7 || !/^E\d+$/.test(first)) return `<tr>${[first, ...more].map((it) => cell(it)).join('')}</tr>`;
@@ -219,7 +224,9 @@ export function pageOf(markdown, look, ...folders) {
       const line = lines.shift(),
         [, marks, title] = /^(#{1,6})\s+(.*)$/.exec(line) ?? [],
         [, space, number, text] = LIST.exec((part ? part === 4 : /^[✔✘]/u.test(line)) && /^[★✔✘§]/u.test(line) ? '- ' + line : line) ?? [];
-      if (marks) html += tag('h' + marks.length, title, inline(title));
+      const side = isTech && marks === '##' && Object.keys(SIDES).find((it) => SIDES[it].test(title));
+      if (side) html += `<h2><span class="side ${side}">${words(title, goesRight(title))}</span></h2>`;
+      else if (marks) html += tag('h' + marks.length, title, inline(title));
       else if (/^\s*```/.test(line)) {
         const code = take((l) => !/^\s*```/.test(l));
         lines.shift();
@@ -262,7 +269,10 @@ export function pageOf(markdown, look, ...folders) {
     const told = flush(code.map((line, i) => (signs[i] ? ' ' + line.slice(1) : line))).map((line) => explained(line, arabic)),
       shown = colored(told.map((it) => it.code));
     return told
-      .map(({ why }, i) => `<div${classed(GOOD[signs[i]])}>${tag('span', why, inline(why))}<code dir="ltr">${shown[i] || ' '}</code></div>`)
+      .map(
+        ({ why }, i) =>
+          `<div${classed(GOOD[signs[i]] ?? (/^(?:The fault|الخطأ):/i.test(why) && 'bad'))}>${tag('span', why, inline(why))}<code dir="ltr">${shown[i] || ' '}</code></div>`,
+      )
       .join('');
   }
   /** The part of a line that its other side does not have, marked. */
@@ -359,7 +369,6 @@ export function pageOf(markdown, look, ...folders) {
       html += part && part < 7 ? `<section class="${part === 4 ? 'ask' : 'p' + part}">${body}</section>` : body;
       if (own === parts[0]) html += sides.join('');
     }
-    // What Sanad checks, in one line. An example that did not pass keeps it open.
     const [, checks = ''] = html.split('<!-- sum -->'),
       sizes = [...checks.matchAll(/<h3[^>]*>(.*?)<\/h3><table>(.*?)<\/table>/g)].map(
         ([, name, rows]) => `${name}: ${rows.split(/<tr[^>]*><td/).length - 1}`,
@@ -371,5 +380,5 @@ export function pageOf(markdown, look, ...folders) {
   }
   const title = markdown.split('\n')[0].replace(/^#+ /, ''),
     lines = markdown.split(/\r?\n/);
-  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(look)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
+  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(isTech)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
 }
