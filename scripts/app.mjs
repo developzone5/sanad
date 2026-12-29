@@ -35,6 +35,7 @@ const top = topOf(process.cwd()),
   running = new Set(),
   containers = [],
   images = [],
+  took = [], // what each of them needed until it answered
   parts = []; // the programs and the services: how to begin each one, also again, and whether it runs
 
 function start(command, { cwd = '.', env = {} } = {}, stdio = 'inherit') {
@@ -197,6 +198,7 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
     settings = Object.keys(env).map((key) => `-e ${key} `); // their values stand in no command
   const [, database] = (!build && MEMORY.exec(args)) || [];
   args = database ? args.replace(MEMORY, '-v $1') : args;
+  const from = Date.now();
   let turn = 0,
     up = false;
   const begin = async () => {
@@ -240,10 +242,12 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
   if (build) images.push(image);
   parts.push({ name, files, begin, runs: () => up });
   await begin();
+  took.push(`${name} ${Math.round((Date.now() - from) / 1000)}`);
   return id;
 }
 
 async function program(name, how) {
+  const from = Date.now();
   let child;
   const begin = async () => {
     const old = child;
@@ -257,15 +261,23 @@ async function program(name, how) {
   };
   parts.push({ name, files: how.files, begin, runs: () => running.has(child) });
   await begin();
+  took.push(`${name} ${Math.round((Date.now() - from) / 1000)}`);
 }
 
 /** Code that only tests run. No data: a start file may use that. */
 const TESTS = /(?:[._-](?:test|spec)|(?:^|\/)(?:test_[^/]*|(?:__tests__|[^/]+\.\w*Tests?)\/.*))\.(?:[cm]?[jt]sx?|cs|py|go|rb)$/;
+/** Did this file change only in empty lines and in comments that begin with two slashes? Then what runs is the same. */
+function isRemark(f, commit) {
+  if (!/\.(?:cs|[cm]?[jt]sx?|go|java|kt|php|dart|swift)$/.test(f)) return false;
+  const [, ...hunks] = git(top, ['diff', '-U0', '--no-ext-diff', '--no-textconv', app.commit, commit, '--', f]).split(/^@@.*$/m),
+    lines = hunks.join('').split('\n');
+  return hunks.length > 0 && lines.every((line) => /^(?:[+-]\s*(?:\/\/.*)?)?$/.test(line));
+}
 /** Starts again on this commit what it changed, and what does not run. */
 async function follow(commit) {
   const files = git(top, ['diff', '--no-renames', '--name-only', app.commit, commit])
     .split('\n')
-    .filter((f) => !TESTS.test(f));
+    .filter((f) => !TESTS.test(f) && !isRemark(f, commit));
   app.failed = '';
   for (const it of parts) {
     if (it.runs() && !files.some((f) => it.files?.test(f))) continue;
@@ -338,7 +350,7 @@ fillAgain('first');
 await makeReady();
 fillAgain('rest');
 app.commit = first;
-console.log(['app: it runs', ...app.said].join('\n'));
+console.log([`app: it runs. Seconds until each part answered: ${took.join(', ')}`, ...app.said].join('\n'));
 for (let seen = 0; ; await sleep(300)) {
   const { mtimeMs } = fs.statSync(log);
   if (mtimeMs === seen) {

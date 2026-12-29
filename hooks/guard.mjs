@@ -354,7 +354,11 @@ function judgeScripts(program, words) {
   const lookFile = (w) => {
     const at = (word) => read(path.resolve(base, native(word))),
       text = /\.(?:exe|dll|com)$/i.test(w) ? '' : at(w) || at(w.replaceAll('\\', '/')); // PowerShell takes `\` on every system
+    // A text that a program such as python works on builds nothing, whatever command it names. All else in it is still judged.
+    const before = isLight;
+    isLight ||= !SHELLS.test(program) && /\.(?:md|txt|json|ya?ml|html?|css|csv|log|patch|diff)$/i.test(w);
     look(text, w, base, !/\.(?:py|rb|pl|[cm]?[jt]s)$/i.test(w));
+    isLight = before;
     return text;
   };
 

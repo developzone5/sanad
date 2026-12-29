@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { attempt, checkFile, linesOf, parse, branchOf, readJson, reviewFile, textOf, topOf, treeOf } from './lib.mjs';
+import { attempt, checkFile, linesOf, parse, branchOf, openPoints, readJson, reviewFile, textOf, topOf, treeOf } from './lib.mjs';
 
 const fileOf = (cwd) => reviewFile(cwd).replace(/\.json$/, '-time.jsonl');
 /** Writes one line about what a tool did. It never stops the work. */
@@ -12,6 +12,11 @@ export const stamp = (cwd, entry) =>
     fs.appendFileSync(fileOf(cwd), JSON.stringify(entry) + '\n');
   });
 /** The work of a tool, with a stamp from its beginning to its end. On the second PC nothing is kept: the first one waits for it and counts. */
+/** Is the review over, and nothing left before the push but the hand-over and one commit? */
+const isRead = (top) => {
+  const { alone, reads = [] } = readJson(reviewFile(top)) ?? {};
+  return (alone || reads.some((r) => r.who === 'again')) && openPoints(top).every((p) => /^(?:done|one)$/.test(p.id));
+};
 export const timed = (tool, work) => async (args) => {
   const from = Date.now(),
     what = args.filter((a) => /^(?:--?\w+|app|wait|fill|run|start)$/.test(a)).join(' '),
@@ -21,6 +26,8 @@ export const timed = (tool, work) => async (args) => {
     return (code = await work(args));
   } finally {
     const why = tool === 'check' && !args.length && code ? attempt(() => readJson(checkFile(top, treeOf(top)))?.why, '') : '';
+    if (tool === 'check' && !args.length && !code && !process.env.SANAD_THERE && attempt(() => isRead(top)))
+      console.log('Only the hand-over is left: do it now, and wait for nobody. An example that nobody tried yet is named there.');
     // The app itself runs as long as the task does, so its time says nothing.
     if (top && !process.env.SANAD_THERE && what !== 'app') stamp(top, { tool, what, from, to: Date.now(), code, why });
   }

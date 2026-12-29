@@ -359,9 +359,10 @@ function brief(ticketOfPr) {
     return hand([['again', 'one']], task + change, commit, how + about);
   }
   if (!plan) fail(`keep the plan first: ${me} plan <file> <file with the ticket and the developer's words>`);
-  if (review?.reads.length) fail(`${lib.branchOf(top)} was read already; the next read is: ${me} brief --again`);
-  review = fresh;
-  const change = task + diffText(shared.sha, commit);
+  const { grown, notes = [], outside = [] } = review ?? {};
+  if (review?.reads.length && !grown) fail(`${lib.branchOf(top)} was read already; the next read is: ${me} brief --again`);
+  review = grown ? { ...fresh, notes, outside } : fresh;
+  const change = `${task}${grown ? 'The task grew. What was there before is read already: read only what is new, and how the two work together.\n\n' : ''}${diffText(grown ?? shared.sha, commit)}`;
   if (!args.includes('--small')) return hand(both, change, commit, LATER + about);
   const migration = changedSince(top, shared.sha).find((f) => /\.sql$|(^|\/)migrations?\//i.test(f));
   if (migration) fail(`a migration is no Small task (${migration}). Run it without --small`);
@@ -554,6 +555,23 @@ function plan(from, ticket) {
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
   if (ticket) keep(given(ticket), ticketFile);
+  // The task grew after its last read: what is new gets two reads of its own, and the notes stay.
+  const last = review?.reads.at(-1),
+    rows = (of) =>
+      of
+        .split('\n')
+        .filter((line) => examples(line).length)
+        .join('\n');
+  if (
+    last &&
+    (last.who === 'again' || review.alone) &&
+    !review.waiting.length &&
+    rows(text) !== rows(readJson(gateFile)?.plan ?? textOf(planFile))
+  ) {
+    Object.assign(review, { grown: last.commit });
+    save();
+    say(`The examples are new, so the new code is read too. Commit it, then run: ${me} brief, with --small for one reviewer`);
+  }
   // One reader reads it once. Then the guard waits for the developer. A plan they changed needs neither.
   lib.writeJson(gateFile, {
     done: false,
@@ -565,7 +583,11 @@ function plan(from, ticket) {
   writePage('plan', text, path.dirname(from));
   if (isBoth(text.split('\n')) && !fs.existsSync(folder + '/tech.md'))
     say(`Both sides change: make the technical plan too, and give both links: ${me} tech`);
-  say(gaps ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}` : `Kept: ${planFile}\nNobody gets its page yet. ${READER}`);
+  say(
+    gaps
+      ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}`
+      : `Kept: ${planFile}\nThe developer hears nothing of it yet, no question either: first ${READER}`,
+  );
 }
 /** The technical plan: on it both sides agree before they build. It holds decisions, no story. */
 function tech(from) {

@@ -399,7 +399,7 @@ test('review plan names all that the form lacks', async () => {
 });
 test('a reader reads the first plan once, and what it misses goes into the plan', async () => {
   const dir = newRepo({ files: NODE, commit: true }), plan = PLAN + '\n', read = (...more) => review(dir, 'read', file([...'1234567'].map((n) => n + ' | an answer').concat(more).join('\n')));
-  const first = await reviewed(dir, /Nobody gets its page yet\. Start the helper sanad:reader[^]*show$/m, 'plan', file(plan)); assert.doesNotMatch(first + (await reviewed(dir, /no reader/, 'show')), /file:/);
+  const first = await reviewed(dir, /hears nothing of it yet, no question either: first Start the helper sanad:reader[^]*show$/m, 'plan', file(plan)); assert.doesNotMatch(first + (await reviewed(dir, /no reader/, 'show')), /file:/);
   await says(review(dir, 'read', file('1 | yes\n2 |')), /question 2, 3, 4, 5, 6, 7 has no answer/, 2);
   await says(read('4 | missing: why was it 12?', 'word | cache | part 1'), /Kept/, 0);
   assert.doesNotMatch(await reviewed(dir, /could not answer all[^]*- 4 \| missing: why was it 12\?\n- word \| cache/, 'show'), /file:/);
@@ -460,10 +460,12 @@ test('review: two readers, every note answered, and the second read closes them'
   assert.match(briefOf(r), /second and last read[^]*refused: late\.js:2 null means no deadline[^]*All tests of this branch: `git diff \w+ \w+ -- tests\/new\.test\.js`[^]*TICKET-7, word for word[^]*return d > 10/);
   await reviewed(dir, /says nothing about note 2/, 'add', 'again', file('Closed 1'));
   assert.doesNotMatch((await review(dir, 'add', 'again', file('`Read | late.js`\nClosed 1\nOpen 2 | the page shows null'))).out, /names no file/);
-  assert.deepEqual(open(dir), []);
+  assert.deepEqual(open(dir), []); await says(check(dir), /Only the hand-over is left/, 0);
   sh(dir, 'reset', '-q', '--soft', 'main'); sh(dir, 'commit', '-q', '--allow-empty', '-m', 'one commit');
   assert.deepEqual(open(dir), [], 'one commit instead of three is the same code, so the read still counts');
   await reviewed(dir, /no third round/, 'brief', '--again');
+  await reviewed(dir, /The examples are new/, 'plan', planOf('The 10th', PLAN.replace('| E1 |', '| E3 | x | late |\n| E1 |')));
+  assert.match(open(dir)[0], /the task grew/); lateAfter(dir, 12); r = await review(dir, 'brief'); assert.match(briefOf(r), /The task grew[^]*\n-[^\n]*> 10[^]*\n\+[^\n]*> 12/);
 });
 test('a new first read of a branch leaves no brief and no report of the earlier one, and keeps the plan and files that are not ours', async () => {
   const dir = newRepo({ files: NODE, commit: true }); await review(dir, 'plan', planOf('The 10th'), file('TICKET-7')); await review(dir, 'brief');
@@ -543,7 +545,6 @@ syncBuiltinESMExports();`);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md', 'report-one.md', 'ticket.md']);
   assert.doesNotMatch(await briefs(['## No ticket', 'so nothing is approved', 'Its text is a claim', '## How this project does it']), /moved on/);
   assert.deepEqual(kept(), ['brief-one.md', 'brief-two.md'], 'a new first read leaves no report and no ticket of the earlier one');
-  // On another pull request, and newer code of the shared branch uses what this one changes.
   env.PR_BASE = 'feature'; sh(dir, 'push', '-q', 'origin', 'main:feature');
   const other = newRepo({ files: NODE }); sh(other, 'remote', 'set-url', 'origin', sh(dir, 'remote', 'get-url', 'origin'));
   sh(other, 'fetch', '-q', 'origin'); sh(other, 'switch', '-q', '-C', 'main', 'origin/main'); commit(other, 'newer.js', "import './late.js';\n"); sh(other, 'push', '-q', 'origin', 'main');
@@ -576,7 +577,6 @@ test('the gate at the end names all that is missing at once; a whole part passes
   const waits = /the developer has written nothing since the hand-over\. Do: end your turn/; await push('deny', waits);
   await push('deny', waits, [user('push when it is ready', -5000), user('<pasted_content id="1">push</pasted_content>', 5000), user('[Request interrupted by user]', 6000)]);
   await push('ask', /The check passed/, [user('push', 5000)]); const typed = [user('push', 86_400_000)];
-  // Other code: nothing was opened on it. The new part takes the place of the first one.
   lateAfter(dir, 9); assert.deepEqual(openPoints(dir).map((p) => p.id).filter((id) => ['done', 'one'].includes(id)), ['one'], 'a later commit needs no second gate, but the first push takes one commit');
   passed(dir); await done(part + way, /4100\/loans, \S+4100\/login goes out[^]*- the link\. Do: [^\n]*app wait <role> <path>/, 2);
   writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true }); await done(part + way.slice(way.indexOf('###')) + '\nNo link: a library', /late\.js: the code from start to end/, 2); await done(part + way.slice(way.indexOf('###')).replace('| `a.js`', '| late.js | x | y |\n| `a.js`') + '\nNo link: a library', /- no link, and why/, 0); await push('deny', /2 commits instead of one/, typed);
@@ -617,7 +617,6 @@ test('the table of the time: what each step took, how long the developer was wai
   const [en, ar] = [timePart(dir, false), timePart(dir, true)]; for (const name of Object.keys(env)) old[name] === undefined ? delete process.env[name] : (process.env[name] = old[name]);
   for (const row of ['| The build | 15 min |', '| The reviews | 10 min |', '| The checks | 12 min (3×) |', '| The try-out | 2 min (1×) |', '| Waiting for you | 15 min |', '| `check` | 5 min | late / the 11th |']) assert.ok(en.includes(row), row + '\n' + en);
   assert.match(ar, /^### الوقت\n[^]*\| الفحوص \| 12 min/); assert.equal(en.split('`check`').length, 2, 'only what failed');
-  // Each tool stamps itself.
   await review(dir, 'plan', planOf('x')); await run('scripts/check.mjs', ['--only', 'nowhere.js'], { cwd: dir }); assert.match(timePart(dir, false), /\| The plan \|[^]*\| `check --only` \|/);
 });
 test('a reviewer hands in its own report: the guard lets it through, what is refused it corrects, and one call shows all of it', async () => {
@@ -627,7 +626,6 @@ test('a reviewer hands in its own report: the guard lets it through, what is ref
   const [, form] = /```\n(node \S+review\.mjs" add two <<[^]*?)\n```/.exec(fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'brief-two.md'), 'utf8'));
   assert.equal((await guard(form.replace('<your report>', () => report), { cwd: dir })).kind, 'none');
   await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2);
-  // Both at the same moment: none writes over the other.
   for (const { out } of await Promise.all([gives('one', 'Read | late.js\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
   const out = await reviewed(dir, /who still gets past it:\n- Check \| who is late[^]*Outside \| other\.js:1[^]*Questions for the developer[^]*Ask \| late\.js:3/, 'show'); assert.match(out, /\d\. Bug \| late\.js:3/); assert.match(out, /\d\. Small/);
 });

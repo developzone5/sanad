@@ -46,6 +46,8 @@ export async function open(role = '', options = {}) {
   if (!page) process.on('uncaughtException', stopped);
   const ports = lib.readJson(portsFile);
   page = await browser.newPage({ baseURL: 'http://localhost:' + (ports.page ?? ''), ...options });
+  const shoot = page.screenshot.bind(page); // a picture without a folder never lands in the project
+  page.screenshot = (how) => shoot(how?.path ? { ...how, path: path.resolve(state, how.path) } : how);
   page.setDefaultTimeout(10_000);
   page.setDefaultNavigationTimeout(60_000); // a development server builds the first page when it is asked for
   page.on('console', (line) => line.type() === 'error' && errors.push(`${line.text()} ${line.location().url.split('?')[0]}`));

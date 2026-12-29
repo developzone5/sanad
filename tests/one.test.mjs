@@ -136,7 +136,6 @@ test('a branch that stands on this one is no base for it', () => {
   oneOn(dir, 'main'); assert.ok(!two()); send(dir, '+fix/a');
   // Now fix/p2 holds the old commit, and fix/p3 on origin does too.
   sh(dir, 'switch', '-q', 'fix/p2'); assert.ok(two()); assert.deepEqual(named(point(dir, 'one').how, 'rebase'), ['rebase', '--onto', 'origin/fix/a', first]);
-  // The same when the commit was made before the branch got its name.
   const later = newRepo({ commit: true }); sh(later, 'switch', '-qc', 'fix/p1'); send(later, 'fix/p1');
   sh(later, 'switch', '-qc', 'fix/p2'); commit(later, 'b.js', 'x\n'); send(later, 'fix/p2'); sh(later, 'switch', '-q', 'fix/p1'); commit(later, 'c.js', 'x\n');
   assert.equal(point(later, 'one').what, '2 commits instead of one');
@@ -188,7 +187,6 @@ test('a release branch is never named as the base', async () => {
 test('what colleagues put on this branch belongs to it, with one commit on top', async () => {
   const on = (dir, branch) => { const hers = monaAt(dir, branch); commit(hers, 'm.js', 'x\n'); send(hers, branch, branch + ':mona/own'); sh(dir, 'pull', '-q', 'origin', branch); commit(dir, 'c.js', 'x\n'); send(dir, branch); };
   const dir = out(); on(dir, 'fix/a'); await pullRequest(dir, 'staging', 'ask', /It shows 3 commit\(s\)/);
-  // Nothing can move under her commit, so only the other base is left.
   const above = out(); sh(above, 'switch', '-qc', 'fix/b'); commit(above, 'b.js', 'x\n'); send(above, 'fix/b'); on(above, 'fix/b');
   await pullRequest(above, 'staging', 'deny', /1 commit\(s\) of fix\/a that staging does not have: \w+ fix: two \(Dev\)\. Do: take that branch as the base: gh pr create --base fix\/a$/);
   await pullRequest(above, 'fix/a', 'ask', /It shows 3 commit/);
