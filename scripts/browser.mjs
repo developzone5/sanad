@@ -108,7 +108,9 @@ async function enter(role) {
   }
 }
 const textNow = () => page.evaluate(() => document.body.innerText).catch(() => ''),
-  plain = (text) => text.replace(/\s+/g, ' ').toLowerCase();
+  plain = (text) => text.replace(/\s+/g, ' ').toLowerCase(),
+  /** Are most of its letters Latin ones? */
+  isLatin = (text) => (text.match(/\p{Script=Latin}/gu)?.length ?? 0) * 2 > (text.match(/\p{L}/gu)?.length ?? 0);
 /** What the page says when it has stopped changing, ten seconds at most. */
 async function settled() {
   let text = await textNow();
@@ -129,17 +131,24 @@ async function wrongPage({ path: at, shows }, others) {
       return pathname.replace(/(.)\/$/, '$1') + (/^#!?\//.test(hash) ? hash : '');
     };
   if (status > 399) return 'it answers ' + status;
-  for (const end = Date.now() + 15_000; !plain(await textNow()).includes(words); await lib.sleep(300)) {
-    if (Date.now() < end) continue;
-    const text = plain(await textNow()).trim();
-    return `the words "${shows}" are not on it. ${text ? `It says: ${text.slice(0, 120)}` : 'It is empty'}`;
+  /** The lines that no other page of this role has. */
+  const only = async () =>
+    (await textNow())
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => /\p{L}{3}/u.test(line) && line.length < 60 && !others.some((it) => plain(it.text).includes(plain(line))));
+  let isOther = false; // the page speaks another language than the words
+  for (const end = Date.now() + 15_000; !isOther && !plain(await textNow()).includes(words); await lib.sleep(300)) {
+    const text = plain(Date.now() < end - 12_000 ? '' : await textNow()).trim(); // it may still load
+    isOther = !!text && isLatin(text) !== isLatin(shows) && placeOf(page.url()) === placeOf(at) && (await only()).length > 1;
+    if (isOther)
+      console.log(`${at} speaks another language than "${shows}". Only this page says: ${(await only()).slice(0, 5).join(' | ')}`);
+    else if (Date.now() > end) return `the words "${shows}" are not on it. ${text ? `It says: ${text.slice(0, 120)}` : 'It is empty'}`;
   }
   if (placeOf(page.url()) !== placeOf(at)) return 'it leads to ' + placeOf(page.url());
-  const same = others.find((it) => it.at !== placeOf(at) && plain(it.text).includes(words));
+  const same = !isOther && others.find((it) => it.at !== placeOf(at) && plain(it.text).includes(words));
   if (!same) return '';
-  const own = (await textNow()).split('\n').map((line) => line.trim()),
-    only = own.filter((line) => /\p{L}{3}/u.test(line) && line.length < 60 && !others.some((it) => plain(it.text).includes(plain(line))));
-  return `the words "${shows}" stand on ${same.at} too, so they do not show that this page came. Only this page says: ${only.slice(0, 5).join(' | ') || 'nothing'}`;
+  return `the words "${shows}" stand on ${same.at} too, so they do not show that this page came. Only this page says: ${(await only()).slice(0, 5).join(' | ') || 'nothing'}`;
 }
 
 /**
@@ -150,8 +159,13 @@ export async function ready(ports, docs, tree, wanted = []) {
   const none = (why) => console.log(`No link: ${lib.noLink(why)}.`),
     pages = [];
   lib.writeJson(portsFile, ports);
-  // Without a page this only asks whether the app is up: what was opened on the same code still counts.
-  if (wanted.length || !ports.page || lib.readJson(lib.openedFile(top))?.tree !== tree) fs.rmSync(lib.openedFile(top), { force: true });
+  const last = lib.readJson(lib.openedFile(top)),
+    isWanted = (it) =>
+      wanted.some(({ role, path: at }) => it.role === role.replace(/^-$/, '') && it.link === `http://localhost:${ports.page}${at}`);
+  // What an earlier call opened on the same code still counts, also beside other pages.
+  if (ports.page && last?.tree === tree) pages.push(...last.pages.filter((it) => !isWanted(it)));
+  else fs.rmSync(lib.openedFile(top), { force: true });
+  const before = pages.length;
   if (ports.page && !fs.existsSync(signInFile))
     throw new Error(`write ${signInFile}, then run this again. Its form stands in ${lib.ROOT}/README.md`);
   const names = ports.page ? Object.keys(await roles()) : [],
@@ -190,14 +204,14 @@ export async function ready(ports, docs, tree, wanted = []) {
   const works = entered.length ? `The sign-in as ${entered.join(', ')} works. ` : '';
   if (ports.page || pages.length) console.log(`${works}For an example on a page: import { open, close } from '${import.meta.url}'`);
   if (ports.page && !wanted.length) none('name the pages that changed: app wait <role> <path> "<words that only this page shows>"');
-  if (pages.length && !code)
+  if (pages.length > before && !code)
     lib.writeJson(lib.openedFile(top), {
       tree,
       links: pages.map((it) => it.link),
       accounts: pages.map((it) => it.role).filter(Boolean),
       pages,
     });
-  for (const { role, link, door } of pages)
+  for (const { role, link, door } of pages.slice(before))
     console.log(`Open: ${link}${role ? ` as ${role}` : ''}${door ? `, after the sign-in at ${door}` : ''}`);
   return code;
 }

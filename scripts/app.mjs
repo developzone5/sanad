@@ -1,5 +1,5 @@
 // app.mjs: called by remote.mjs. "wait": until the app of this folder answers on the last commit. "fill": puts data into a database of
-// the running app. Else it runs the start file of the project (README.md shows its form) and
+// the running app. "tests": only the services that the tests of one run need, until its input ends. Else it runs the start file of the project (README.md shows its form) and
 // keeps the app up until the command that started it ends, or for two hours after the last commit or "wait".
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,9 +28,10 @@ import {
 import { APP, docker, HERE, sweepApps } from './own.mjs';
 
 const top = topOf(process.cwd()),
-  mine = appFile(top),
+  forTests = process.argv[2] === 'tests',
+  mine = forTests ? appFile(top).replace(/app-([^/\\]*)$/, 'tests-$1') : appFile(top),
   headOf = () => git(top, ['rev-parse', 'HEAD']).trim(),
-  port = Object.fromEntries(process.argv.slice(2).map((p) => p.split('='))),
+  port = Object.fromEntries(process.argv.slice(forTests ? 3 : 2).map((p) => p.split('='))),
   // `services`: { name: { id, ports, client } }, the containers of this app and how each takes data
   app = { pid: process.pid, ending: false, commit: '', failed: '', tests: {}, services: {}, said: ['ports: ' + JSON.stringify(port)] },
   running = new Set(),
@@ -187,13 +188,16 @@ async function makeReady() {
   }
 }
 
+/** The ports of this PC that a container gets. */
+const portsIn = (args) => [...args.matchAll(/(?:-p|--publish)[ =](?:[\d.]+:)?(\d+):/g)].map((m) => m[1]);
+const idOf = (name) => `${path.basename(stateDir(top))}-${path.basename(top)}-${name}${forTests ? '-tests' : ''}`.replace(/[^\w.-]/g, '');
 /**
  * A throwaway container. Gives its name. A PC may stop it when nobody uses it; then it starts again.
  * With `build` its image is made from a folder of the commit, without what git ignores. `fill`: how it takes data, for `app fill`.
  * `--tmpfs` becomes a volume of the container: a database keeps its data when Docker starts it again. `keep`: each start takes its ready copy.
  */
 async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill, keep: isKept } = {}) {
-  const id = `${path.basename(stateDir(top))}-${path.basename(top)}-${name}`.replace(/[^\w.-]/g, ''),
+  const id = idOf(name),
     image = id.toLowerCase(),
     [, options, folder] = /^(.*?)(\S+)$/.exec(build) ?? [],
     settings = Object.keys(env).map((key) => `-e ${key} `); // their values stand in no command
@@ -235,7 +239,7 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
       throw e;
     });
   };
-  const ports = [...args.matchAll(/(?:-p|--publish)[ =](?:[\d.]+:)?(\d+):/g)].map((m) => m[1]);
+  const ports = portsIn(args);
   const [, client, around] = (!build && CLIENTS.find(([image]) => image.test(args))) || [];
   const me = { id, ports, client: fill ?? client, around: fill ? undefined : around, keep: isKept, folder: database };
   app.services[name] = me;
@@ -318,8 +322,30 @@ async function fill([name, service = '']) {
   return why ? 1 : 0;
 }
 
+/**
+ * Only the services whose ports stand in the settings of the tests. The start file runs twice: first nothing starts, and it says these
+ * settings. Then those services start, and what it does with a program or with another service does nothing.
+ */
+async function onlyForTests(go) {
+  const ports = {},
+    wanted = () => Object.keys(ports).filter((name) => ofTests(app, { ports: ports[name] })),
+    nothing = () => {},
+    calls = { port, program: async () => {}, say: nothing, docs: nothing, tests: (settings) => Object.assign(app.tests, settings) };
+  const noted = async (name, args) => ((ports[name] = portsIn(args)), idOf(name));
+  await go({ ...calls, service: noted, answers: async () => {}, sh: async () => true });
+  const names = wanted(),
+    isOurs = (text) => names.some((name) => text.includes(idOf(name)) || ports[name].some((p) => text.includes(p)));
+  await go({
+    ...calls,
+    service: async (name, ...how) => (names.includes(name) ? service(name, ...how) : idOf(name)),
+    answers: async (what) => (typeof what === 'function' || isOurs(what)) && answers(what),
+    sh: async (command, ...how) => !isOurs(command) || sh(command, ...how),
+  });
+  console.log('tests: ' + JSON.stringify(app.tests));
+}
+
 if (process.argv[2] === 'fill') process.exit(await fill(process.argv.slice(3)));
-if (process.argv[2] === 'wait' || appOf(top)) process.exit(await wait());
+if (process.argv[2] === 'wait' || (!forTests && appOf(top))) process.exit(await wait());
 sweepApps(); // what an app left behind whose session is over
 process.stdin.on('end', () => end(0)).resume(); // the command that started it is gone
 process.stdout.on('error', () => {});
@@ -335,6 +361,10 @@ const first = headOf(),
   docs = (address, login) => app.said.push('docs: ' + JSON.stringify({ at: noLink(address).replace(/^port /, ''), ...login })),
   tests = (settings) => Object.assign(app.tests, settings);
 const { default: go } = await import(pathToFileURL(path.join(stateDir(top), 'start.mjs')));
+if (forTests) {
+  await onlyForTests(go);
+  await new Promise(() => {}); // until its input ends
+}
 await go({ port, service, program, answers, sh, tests, say, docs });
 for (const [name, it] of Object.entries(app.services))
   if (it.client && !it.keep && !ofTests(app, it))

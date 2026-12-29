@@ -36,7 +36,7 @@ An invented example, from a library:
 4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile another helper starts your app with throwaway data and tries E1 and E2.
 5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it.
 6. **The walk through the code.** Sanad shows you each back-end file that changed, one at a time: the lines, what they do, why so and not the other way, and one short question. It waits for you at each one. Something is not right? Say so, and it is fixed. After that come the pages, where "skip" is enough. You have seen enough? Write `push` at any moment, and it goes out.
-7. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
+7. **The push.** Sanad asks you, and names what goes where. Your yes sends it. You wrote `push` once already, at any moment after the plan? Then it asks as soon as the check is green. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
 
 ## What you need
 
@@ -259,8 +259,8 @@ git config --global sanad.remoteAddress 192.0.2.7
 - No `.env` file, login or setting is sent. Only the start file goes there, with its throwaway values.
 - It does not answer, or something is missing there? Everything runs on your own PC, and one line says why.
 - It is nearly full? Your own PC takes the next check when it has clear room.
-- Up to three tasks at the same time each get their own copy of the code.
-- The jobs of one task go in order: first the app is on the last commit, then the check, then `prove`. A job waits when the memory there is short, and one line says why. A check that still waits when you commit again takes the new commit by itself. Nothing else runs there? Then it starts anyway.
+- There are five copies of the code. The app of a task and its tests each get their own, so neither waits for the other.
+- The check starts the database of its tests itself, from the start file, and takes it down. `prove` comes after the check of the same commit. A job waits when the memory there is short, and one line says why. A check that still waits when you commit again takes the new commit by itself. Nothing else runs there? Then it starts anyway.
 - The guard refuses a direct build, test or type check on your own PC, such as `dotnet test`, and names the way that runs there. Formatters are free. It allows them as before when the second PC is known to be off.
 - What a task left there without a living session, such as its containers, is taken down by the next job. Sanad touches only containers that carry its own label.
 
@@ -284,7 +284,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 
 ## For the curious
 
-Sanad works by one page, [SANAD.md](SANAD.md). Each new session reads it. A command that throws away uncommitted changes copies them first and says where; the copies stay for 7 days. The app of a task stops when you say you are done, or by itself two hours after the last commit or the last look at it.
+Sanad works by one page, [SANAD.md](SANAD.md). Each new session reads it. A command that throws away uncommitted changes copies them first and says where; the copies stay for 7 days. The app of a task stops when you say you are done, when its commit is pushed, or by itself two hours after the last commit or the last look at it.
 
 ### The start file
 
@@ -297,7 +297,7 @@ export default async ({ port, service, program, answers, sh, tests, say, docs })
     const id = await service(name, `-p 127.0.0.1:${port[name]}:5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=try postgres:17`, how); // as for docker run
     await answers(() => sh(`docker exec ${id} pg_isready -h 127.0.0.1`)); // a function that says true, or an address
   };
-  tests({ TEST_DB: `postgres://postgres:try@127.0.0.1:${port.testdb}/postgres` }); // the settings that the tests need
+  tests({ TEST_DB: `postgres://postgres:try@127.0.0.1:${port.testdb}/postgres` }); // the settings that the tests need: each run starts the services they name, only for itself
   const server = `http://127.0.0.1:${port.server}`,
     page = `http://localhost:${port.page}`,
     env = { PORT: port.server, DB: `postgres://postgres:try@127.0.0.1:${port.db}/postgres` };
@@ -388,7 +388,7 @@ export default { student: signIn('student@try.local'), teacher: signIn('teacher@
    ```
 
 4. Raise `version` in `.claude-plugin/plugin.json`. Without it nobody gets your change by an update.
-5. Open a pull request. GitHub runs the tests on Windows, macOS and Linux.
+5. Open a pull request. GitHub runs the tests on Windows and Linux, and on a Mac when somebody starts it there.
 
 Only the owner raises a size limit in `tests/limits.test.mjs`.
 
@@ -779,8 +779,8 @@ git config --global sanad.remoteAddress 192.0.2.7
 - لا يُرسل أي ملف أسرار أو حساب أو إعداد. يذهب ملف البدء فقط، بقيمه المؤقتة.
 - هل لا يرد، أو ينقصه شيء؟ يعمل كل شيء على جهازك، وسطر واحد يقول السبب.
 - هل امتلأ تقريبًا؟ يأخذ جهازك الفحص التالي إذا كانت فيه سعة.
-- تعمل حتى ثلاث مهام في الوقت نفسه، ولكل منها نسختها من الكود.
-- أعمال المهمة الواحدة تسير بالترتيب: يصل التطبيق أولًا إلى آخر حفظ، ثم الفحص، ثم إثبات القواعد. وإذا قلّت الذاكرة هناك ينتظر العمل، وسطر واحد يقول السبب. وإذا لم يعمل شيء آخر يبدأ فورًا.
+- هناك خمس نسخ من الكود. لتطبيق المهمة نسخة ولاختباراتها نسخة، فلا ينتظر أحدهما الآخر.
+- الفحص يشغّل قاعدة بيانات اختباراته بنفسه ثم يزيلها، وبعده إثبات القواعد. وإذا قلّت الذاكرة هناك ينتظر العمل، وسطر واحد يقول السبب. وإذا لم يعمل شيء آخر يبدأ فورًا.
 - يرفض الحارس البناء والاختبار وفحص الأنواع مباشرة على جهازك، ويذكر الأمر الذي يعمل هناك. أما أدوات التنسيق فمسموحة. وإذا عُرف أن الجهاز الثاني مغلق يسمح بها كالسابق.
 - ما بقي هناك من مهمة انتهت جلستها يزيله العمل التالي. ولا يلمس سند إلا الحاويات التي تحمل علامته.
 
@@ -808,7 +808,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 
 [SANAD.md](SANAD.md)
 
-كل أمر يحذف تغييرات غير محفوظة ينسخها أولًا ويقول أين. وتبقى النسخ 7 أيام. ويتوقف تطبيق المهمة عندما تقول إنك انتهيت، أو وحده بعد ساعتين من آخر حفظ في جيت أو آخر نظرة إليه.
+كل أمر يحذف تغييرات غير محفوظة ينسخها أولًا ويقول أين. وتبقى النسخ 7 أيام. ويتوقف تطبيق المهمة عندما تقول إنك انتهيت، أو بعد إرسال آخر حفظ، أو وحده بعد ساعتين من آخر حفظ في جيت أو آخر نظرة إليه.
 
 ### ملف البدء
 

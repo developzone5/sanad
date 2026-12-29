@@ -58,12 +58,12 @@ test('a second check there knows what the first one found', async () => {
   await says(tool('check'), /check: FAILED.* 0 changed file\(s\) since the last check, where 1 test file\(s\) failed[^]*the 11th is late/, 1);
 });
 test('a check that waits there takes the newer commit, and `--only` keeps its own', async (t) => {
-  const { dir, work, tool } = twoPcs(), code = work + '/code', app = (commit) => writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit, tests: {}, said: [] });
-  await tool('remote', ['run', 'node -v']); writeJson(work + '/runs/app.json', { pid: process.pid, owner: topOf(dir), commit: 'x', kind: 'run', app: true, code }); t.after(() => fs.rmSync(work + '/runs/app.json', { force: true })); app('older');
-  const head = () => sh(dir, 'rev-parse', 'HEAD'), waits = () => until(() => fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 60), old = head();
-  const only = tool('check', ['--only', 'tests/late.test.js']); assert.ok(await waits()); lateAfter(dir, 20); await new Promise((go) => setTimeout(go, 5000)); app(old);
-  assert.doesNotMatch(await says(only, /check: passed/, 0), /newer commit/); app('older');
-  const all = tool('check'); assert.ok(await waits()); lateAfter(dir, 21); assert.ok(await until(() => sh(code, 'rev-parse', 'HEAD') === head(), 60)); app(head());
+  const { dir, work, tool } = twoPcs(), other = work + '/runs/other.json', room = { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0 }, here: { free: 2, load: 0 } }) };
+  await tool('remote', ['run', 'node -v']); const full = () => { writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'check', code: work + '/code-5', commit: 'x' }); }, free = () => fs.rmSync(other, { force: true }); t.after(free);
+  const waits = () => until(() => fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 60);
+  full(); const only = tool('check', ['--only', 'tests/late.test.js'], room); assert.ok(await waits()); lateAfter(dir, 20); await new Promise((go) => setTimeout(go, 5000)); free();
+  assert.doesNotMatch(await says(only, /check: waits on[^\n]*\ncheck: runs there now\.\ncheck: passed/, 0), /newer commit/);
+  full(); const all = tool('check', [], room); assert.ok(await waits()); lateAfter(dir, 21); await new Promise((go) => setTimeout(go, 5000)); free();
   await says(all, /waits on[^]*: a newer commit came[^]*check: FAILED/, 1);
 });
 test('prove runs there, beside a check, and no quote of the rule is lost on the way', async () => {
@@ -153,34 +153,31 @@ test('a nearly full second PC: this one takes the next check when it has clear r
   fs.unlinkSync(other);
   await says(tool('remote', ['run', 'node -p "7 * 6"'], room(1, 20)), /^run: on the second PC[^]*42/, 0);
 });
-test('two tasks at once: the next one gets a work folder of its own, three at most, and comes back to it', async () => {
+test('two tasks at once: the next one gets a work folder of its own, five at most, and comes back to it', async () => {
   const { work, tool } = twoPcs(), busy = (name) => write(work, name + '.txt', 'C:/another/task') || write(work, `runs/${name}.json`, JSON.stringify({ pid: process.pid, owner: 'C:/another/task', kind: 'run', code: work + '/' + name }));
   await tool('remote', ['run', 'node -v']); busy('code');
   await says(tool('check'), /^check: passed[^]*on the second PC/); assert.ok(fs.existsSync(work + '/code-2/late.js'));
   fs.unlinkSync(work + '/runs/code.json');
   await says(tool('remote', ['run', 'node -p "process.cwd()"']), /[\\/]code-2\s*$/); // its builds are warm there
-  for (const name of ['code', 'code-2', 'code-3']) busy(name);
-  await says(tool('check'), /^check: runs on this PC, because three other tasks use the second PC\.\ncheck: passed/); assert.ok(!fs.existsSync(work + '/code-3'));
+  for (const name of ['code', 'code-2', 'code-3', 'code-4', 'code-5']) busy(name);
+  await says(tool('check'), /^check: runs on this PC, because other tasks use every work folder of the second PC\.\ncheck: passed/); assert.ok(!fs.existsSync(work + '/code-3'));
 });
-test('a check does not wait for a prove of an older commit of its task: it takes a free work folder, with the test settings of the running app', async (t) => {
-  const { dir, work, tool } = twoPcs({ 'tests/db.test.js': LATE_TEST + "test('db', () => assert.equal(process.env.TRY_TEST_DB, 'try'));\n" }), code = work + '/code';
+test('a check does not wait for a prove of an older commit of its task: it takes a free work folder', async (t) => {
+  const { dir, work, tool } = twoPcs(), code = work + '/code';
   await tool('remote', ['run', 'node -v']);
   const job = (kind) => writeJson(`${work}/runs/${kind}.json`, { pid: process.pid, owner: topOf(dir), commit: 'older', kind, code }); job('prove'); job('run');
   t.after(() => ['prove', 'run'].forEach((kind) => fs.rmSync(`${work}/runs/${kind}.json`, { force: true }))); // so nothing waits on after a fault
-  writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit: sh(dir, 'rev-parse', 'HEAD'), tests: { TRY_TEST_DB: 'try' }, said: [] });
-  await says(tool('check'), /^check: passed[^]*3 test\(s\) ran[^]*on the second PC/, 0); assert.ok(fs.existsSync(work + '/code-2/late.js'));
+  await says(tool('check'), /^check: passed[^]*on the second PC/, 0); assert.ok(fs.existsSync(work + '/code-2/late.js'));
 });
-test('a check and a prove that begin while the app is still on an older commit: the app follows first, then the check runs, then the prove', async (t) => {
-  const order = path.join(temp, 'order.txt'), { dir, work, tool } = twoPcs({ 'tests/late.test.js': LATE_TEST + "import fs from 'node:fs';\nif (process.env.ORDER) fs.appendFileSync(process.env.ORDER, process.env.TRY_TEST_DB + ' ' + process.cwd() + '\\n');\ntest('the 11th is late', () => assert.equal(late(11), true));\n" }), code = work + '/code';
-  await tool('remote', ['run', 'node -v']); const old = sh(dir, 'rev-parse', 'HEAD'), app = (commit, tests) => writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit, tests, said: [] });
-  writeJson(work + '/runs/app.json', { pid: process.pid, owner: topOf(dir), commit: old, kind: 'run', app: true, code }); t.after(() => fs.rmSync(work + '/runs/app.json', { force: true })); app(old, { TRY_TEST_DB: 'old' });
-  commit(dir, 'tests/late.test.js', fs.readFileSync(path.join(dir, 'tests/late.test.js'), 'utf8') + '\n');
-  const both = [tool('check', [], { ORDER: order }), tool('prove', ['data', 'late.js:3', '--with', '  return false;'], { ORDER: order })];
-  assert.ok(await until(() => sh(code, 'rev-parse', 'HEAD') === sh(dir, 'rev-parse', 'HEAD')), 'the commit comes to the app');
-  assert.ok(await until(() => fs.readdirSync(work + '/runs').filter((f) => readJson(`${work}/runs/${f}`)?.waits?.length).length === 2, 120), 'both wait, each with its reason'); assert.ok(!fs.existsSync(order), 'nothing runs before the app is ready');
-  app(sh(dir, 'rev-parse', 'HEAD'), { TRY_TEST_DB: 'new' });
-  const [check, prove] = await Promise.all(both); assert.match(check.out, /^check: waits on the second PC: first the app of this task is ready on its last commit\.\ncheck: passed/); assert.match(prove.out, /^prove: waits on the second PC: [^]*late\.js:3-3 is proven/);
-  const runs = fs.readFileSync(order, 'utf8').trim().split('\n'); assert.ok(runs.length === 3 && runs.every((l) => l.startsWith('new ')), runs.join()); assert.deepEqual(runs.map((l) => /sanad-copy-/.test(l)), [false, true, true]);
+test('a check never waits for the app: it starts the database of its tests itself, in a folder of its own, also when no app runs, and takes it down', async (t) => {
+  const seen = path.join(temp, 'seen.txt'), { dir, home, env, work, tool } = twoPcs({ 'tests/db.test.js': LATE_TEST + "import fs from 'node:fs';\nfs.appendFileSync(process.env.SEEN, process.env.TRY_TEST_DB + '\\n');\ntest('db', () => assert.match(process.env.TRY_TEST_DB, /^db:\\d+$/));\n" }), docker = fakeDocker(home, env), code = work + '/code'; env.SEEN = seen;
+  write(stateDir(dir), 'start.mjs', "// ports: page db testdb\nexport default async ({ port, service, program, answers, sh, tests, say }) => {\n  tests({ TRY_TEST_DB: 'db:' + port.testdb });\n  const database = async (name) => answers(() => sh('docker exec ready')) && service(name, `-p 127.0.0.1:${port[name]}:5432 some/db:1`);\n  await Promise.all([database('testdb'), program('page', { needs: database('db'), run: 'node -e 0', url: 'http://127.0.0.1:' + port.page })]);\n  say('x');\n};");
+  await tool('remote', ['run', 'node -v']); writeJson(work + '/runs/app.json', { pid: process.pid, owner: topOf(dir), commit: 'older', kind: 'run', app: true, code, first: true }); t.after(() => fs.rmSync(work + '/runs/app.json', { force: true }));
+  const [check, prove] = await Promise.all([tool('check'), tool('prove', ['data', '--wide', 'late.js:3', '--with', '  return false;'])]);
+  assert.match(check.out, /^check: passed[^]* 3 test\(s\) ran/); assert.match(prove.out, /late\.js:3-3 is proven/); assert.ok(!fs.existsSync(code + '/late.js.new') && fs.existsSync(work + '/code-2/late.js'));
+  const did = docker(), made = did.filter((l) => l.startsWith('create ')); assert.ok(made.length === 2 && made.every((l) => /--name \S+-testdb-tests /.test(l)), did.join('\n')); assert.equal(did.filter((l) => /^rm -f -v \S+-testdb-tests$/.test(l)).length, 4, 'each before it starts and after its run');
+  lateAfter(dir, 8); commit(dir, 'page.md', 'x\n'); fs.rmSync(work + '/runs/app.json'); await says(tool('check', ['--only', 'tests/late.test.js']), /check: passed/, 0);
+  assert.equal(new Set(fs.readFileSync(seen, 'utf8').trim().split('\n')).size, 2, 'each run has its own');
 });
 test('a job waits for memory with one line while another one is at work, and starts anyway when it is alone or has waited long enough', async () => {
   const { dir, work, tool } = twoPcs(), room = { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0 }, here: { free: 2, load: 0 } }) }, other = work + '/runs/other.json';
@@ -188,7 +185,7 @@ test('a job waits for memory with one line while another one is at work, and sta
   assert.doesNotMatch(await says(tool('check', [], room), /^check: passed/, 0), /waits/);
   lateAfter(dir, 8); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'check', code: work + '/code-3', commit: 'x' });
   let over = false; const check = tool('check', [], room).finally(() => (over = true)); await until(() => over || fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 30); assert.ok(!over); fs.unlinkSync(other);
-  assert.equal((await says(check, /^check: waits on the second PC: 3\.0 GB of memory is free there, and this kind of job took 5\.0 GB last time\. It starts when another job ends\.\ncheck: passed/, 0)).match(/waits/g).length, 1);
+  assert.equal((await says(check, /^check: waits on the second PC: 3\.0 GB of memory is free there, and this kind of job took 5\.0 GB last time\. It starts when another job ends\.\ncheck: runs there now\.\ncheck: passed/, 0)).match(/waits/g).length, 1);
   // The other job never ends.
   lateAfter(dir, 7); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'run', code: work + '/code-3', commit: 'x' });
   assert.doesNotMatch(await says(tool('check', [], { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0, longest: -1 }, here: { free: 2, load: 0 } }) }), /check: passed/, 0), /waits/); fs.unlinkSync(other);
@@ -252,7 +249,7 @@ let inPlace = false;
 const putBrowser = (dir) => { if (!inPlace) write(path.dirname(stateDir(dir)), 'browser/node_modules/playwright-core/index.mjs', BROWSER); inPlace = true; };
 test('a link is printed only for a page that really opened, a docs page too, and the browser reaches only this PC', async (t) => {
   let refusals = 2;
-  const PAGES = { '/in': 'Sign in', '/loans': 'Library Loans of today', '/admin': 'Library All loans', '/denied': 'Library You may not see this', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
+  const PAGES = { '/in': 'Sign in', '/loans': 'Library Loans of today', '/admin': 'Library All loans', '/denied': 'Library You may not see this', '/hello': 'Library\nقروض اليوم\nكل الكتب', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
   const site = http.createServer((q, s) => { if (q.url === '/moved') return s.writeHead(302, { location: '/loans' }).end(); if (q.method === 'POST') return s.writeHead(refusals-- > 0 ? 403 : 200).end(); s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'Library gone'); });
   await new Promise((go) => site.listen(0, '127.0.0.1', go)); t.after(() => site.close());
   const { port } = site.address(), login = { username: 'admin', password: 'try' };
@@ -271,6 +268,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
     wait({ page: port }, null, /^browser: blocked, because it is not on this PC: team\.example\.com$[^]*as student, teacher works[^]*^Open: \S+\/loans as student, after the sign-in at \S+\/in\nOpen: \S+\/admin as teacher, after[^]*\nOpen: \S+\/in$/m, roles, { pages: ['student', '/loans', 'loans of TODAY', 'teacher', '/admin', 'All loans', '-', '/in', 'Sign in'] }),
     wait({ page: port }, null, /^Open: \S+\/loans as student/m, late, { pages: ['student', 'C:/x/Git/loans', 'Loans of today'], again: true }),
     wait({ page: port }, null, /The sign-in as student, teacher works[^]*No link: name the pages that changed: app wait <role> <path>/, roles),
+    wait({ page: port }, null, /\/hello speaks another language than "Loans of today"\. Only this page says: قروض اليوم \| كل الكتب\n[^]*^Open: \S+\/hello as student/m, roles, { pages: ['student', '/hello', 'Loans of today'] }),
     wait({ page: port }, null, refused('/denied', 'the words "Loans of today" are not on it\\. It says: library you may not see this'), roles, student('/denied', 'Loans of today')),
     wait({ page: port }, null, refused('/gone', 'it answers 404[^]*in as student works'), roles, student('/gone', 'Loans')),
     wait({ page: port }, null, refused('/empty', 'the words "Loans" are not on it\\. It is empty'), roles, student('/empty', 'Loans')),
@@ -281,7 +279,7 @@ test('a link is printed only for a page that really opened, a docs page too, and
     wait({ server: port }, { at: port + '/empty' }, /No link: port \d+\/empty: it shows nothing that a person can read\./),
     wait({ server: port }, null, /No link: the start file names no page and no docs page/),
   ]), [{ tree: true, links: ['/loans', '/admin', '/in'].map(link), accounts: ['student', 'teacher'], pages: [`student ${link('/loans')} ${link('/in')}`, `teacher ${link('/admin')} ${link('/in')}`, ` ${link('/in')} `] },
-    { tree: true, links: [link('/loans')], accounts: ['student'], pages: [`student ${link('/loans')} ${link('/in')}`] }, null, null, null, null, null, null,
+    { tree: true, links: [link('/loans')], accounts: ['student'], pages: [`student ${link('/loans')} ${link('/in')}`] }, null, { tree: true, links: [link('/hello')], accounts: ['student'], pages: [`student ${link('/hello')} ${link('/in')}`] }, null, null, null, null, null,
     { tree: true, links: [link('/docs')], accounts: ['admin'], pages: [`admin ${link('/docs')} `] }, null, null, null]);
 });
 for (const where of ['there', 'here']) test(`one start file starts the app ${where}; a new commit starts only the server again, only when its files changed, no tests`, async (t) => {
@@ -340,7 +338,7 @@ test('Docker is needed here and is off: one line, and nothing starts it', async 
   write(stateDir(dir), 'start.mjs', "export default ({ service }) => service('db', 'some/db:1');");
   await says(run('scripts/remote.mjs', ['app'], { cwd: dir, env: off }), /^remote: Docker is off on this PC\. Only the developer starts it: .*ask them in one line\s*$/, 2);
 });
-test('the app stops by itself, with its services, two hours after the last commit or `app wait`', async () => {
+test('the app stops by itself, with its services, when its commit is pushed, or two hours after the last commit or `app wait`', async () => {
   const { dir, env, tool, home } = twoPcs(), docker = fakeDocker(home, env), state = stateDir(dir), about = path.join(state, `app-${path.basename(dir)}.json`);
   sh(dir, 'config', '--unset', 'sanad.remoteHost');
   write(state, 'start.mjs', "export default ({ service }) => service('db', 'some/db:1');");
@@ -349,6 +347,7 @@ test('the app stops by itself, with its services, two hours after the last commi
   await wait(); used(1.9); await wait(); assert.ok(fresh(), 'app wait begins the two hours again');
   used(1.9); lateAfter(dir, 7); assert.ok(await until(fresh), 'a commit too');
   used(2.1); await says(app, /^app: stopped by itself, two hours after .*$/m, 0); assert.match(docker().at(-1), /^rm -f -v \S+-db$/);
+  const next = tool('remote', ['app']); await wait(); sh(dir, 'push', '-q', '-u', 'origin', 'HEAD'); await says(next, /^app: stops, because its commit is pushed$/m, 0); assert.match(docker().at(-1), /^rm -f -v \S+-db$/);
 });
 test('app fill puts data into the running app, never into the database of the tests or another one, and it comes back when the app starts again; the app ends with its session', async (t) => {
   const { dir, home, env, tool } = twoPcs(), docker = fakeDocker(home, env), fills = home + '/fills.txt', state = stateDir(dir), session = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true }); t.after(() => session.kill());

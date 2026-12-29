@@ -306,7 +306,23 @@ export function fitsHere(top, files) {
   return !(own.usesDocker({ quick: commands }) || own.testcontainers(top)) || own.dockerRuns();
 }
 
-let halved = false;
+let halved = false,
+  given; // the settings of the services that these tests need
+/** Runs this work with the services that the start file gives these tests. They start beside the build, and end with the work. */
+export async function withServices(top, tests, work) {
+  const said = lib.textOf(own.startFile(top)),
+    files = lib.tryGit(top, ['grep', '-nE', lib.READS, '--', ...lib.TEST_PLACES]).split('\n'),
+    isRead = (line) =>
+      tests.some((f) => sameKind(line.split(':')[0], f)) && said.includes(new RegExp(lib.READS).exec(line)?.[0].match(/\w+$/)[0]),
+    services = tests.length && /\btests\(/.test(said) && files.filter(Boolean).some(isRead) ? own.servicesOfTests(top) : null;
+  given = services?.settings;
+  try {
+    return await work();
+  } finally {
+    given = null;
+    await services?.end();
+  }
+}
 export async function runPlan(lanes, reports) {
   fs.rmSync(reports, { recursive: true, force: true });
   fs.mkdirSync(reports, { recursive: true });
@@ -322,6 +338,7 @@ export async function runPlan(lanes, reports) {
   const worker = async () => {
     for (let lane; (lane = waiting.shift());)
       for (const job of lane) {
+        if (job.kind === 'test') Object.assign(env, await given);
         const log = path.join(reports, job.name.replace(/[^\w.-]/g, '_') + '.log'),
           set = (await job.ready?.(env, reports)) ?? { env };
         begun.add(set);
@@ -413,10 +430,15 @@ const testLanes = (top, files, parts) =>
   planFor(top, files, { alone: true, parts }).lanes.filter((lane) => lane.some((j) => j.kind === 'test'));
 /** Is it a test of this file? .NET names only the class. */
 const isIn = (it, f) => (it.file ? it.file.replaceAll('\\', '/').endsWith(f) || f.endsWith(it.file) : it.name.includes(stem(f)));
-/** A test that hit its time limit beside all others runs once more, alone. What passes then is no failure: `late` names it. */
-async function lateAgain(top, jobs, reports) {
+/**
+ * A test that hit its time limit beside all others runs once more, alone. So does a red one in a file that the branch did not change, as
+ * long as there are few. What passes then is no failure: `late` names it.
+ */
+async function runAgain(top, jobs, reports, changed) {
   const named = (j) => (j.kind === 'test' && !j.hung && failuresOf(j.text).length === j.failed ? failuresOf(j.text) : []),
-    late = new Map(jobs.map((j) => [j, named(j).filter((it) => LATE.test(it.why))])),
+    others = (j, it) => (j.files ?? []).some((f) => isIn(it, f) && !changed.includes(f)),
+    all = jobs.flatMap((j) => named(j).filter((it) => others(j, it))),
+    late = new Map(jobs.map((j) => [j, named(j).filter((it) => LATE.test(it.why) || (all.length < 6 && others(j, it)))])),
     files = jobs.flatMap((j) => (j.files ?? []).filter((f) => late.get(j).some((it) => isIn(it, f))));
   if (!files.length) return;
   const again = (await runPlan(testLanes(top, files), reports)).filter((j) => j.kind === 'test' && j.ran && !j.hung),
@@ -572,7 +594,7 @@ async function main(args) {
     const warm = args[0] === '--warm',
       plan = planFor(top, named, { alone: !warm }),
       lanes = plan.lanes.map((lane) => lane.filter((j) => (warm ? /^dotnet build/.test(j.cmd) : lane.some((x) => x.kind === 'test')))),
-      done = await runPlan(lanes, reports + args[0]),
+      done = await withServices(top, warm ? [] : plan.tests, () => runPlan(lanes, reports + args[0])),
       ran = testsIn(done),
       problems = [...plan.missing, ...done.filter((j) => j.code !== 0).map((j) => failure(j))];
     if (!warm && !ran && !problems.length) problems.push('no test ran: none of these files holds one that I know');
@@ -612,18 +634,22 @@ async function main(args) {
     return 2;
   }
 
-  const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports);
-  await lateAgain(
-    top,
-    done.filter((j) => j.code),
-    reports + '-again',
-  );
-  const red = done.filter((j) => j.code !== 0),
-    ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
-    lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
-    compared = red.length && !lacks.length && !red.some(cannotStart),
-    { old, why: apart } = compared ? await redBefore(top, base.sha, red, ignored, proven) : { old: new Map(), why: '' },
-    failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
+  const { done, red, lacks, old, apart } = await withServices(top, plan.tests, async () => {
+    const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports);
+    await runAgain(
+      top,
+      done.filter((j) => j.code),
+      reports + '-again',
+      changed,
+    );
+    const red = done.filter((j) => j.code !== 0),
+      ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
+      lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
+      compared = red.length && !lacks.length && !red.some(cannotStart),
+      { old, why: apart } = compared ? await redBefore(top, base.sha, red, ignored, proven) : { old: new Map(), why: '' };
+    return { done, red, lacks, old, apart };
+  });
+  const failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
     tests = done.filter((j) => j.kind === 'test');
   const ran = testsIn(tests),
     skipped = tests.flatMap((j) => j.skipped),
@@ -632,7 +658,7 @@ async function main(args) {
   const why = lacks.length ? `it uses ${few(lacks)}, which git ignores` : apart && apart + '. The next check tries only that again';
   if (why) notes.push('Whether a red test was red before this change too, nobody can say: ' + why);
   const late = done.flatMap((j) => j.late ?? []);
-  if (late.length) notes.push(`${late.length} test(s) hit their time limit beside the others and passed alone: ${few(late)}`);
+  if (late.length) notes.push(`${late.length} test(s) failed beside the others and passed alone: ${few(late)}`);
   const oldRed = [...old.values()].flat(),
     names = [...new Set([...oldRed, ...((last && !fresh.length && seenOn(last).before) || [])])]; // the same code again: old faults are still there
   if (names.length)

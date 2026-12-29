@@ -16,7 +16,7 @@ On this PC start, install and close no program of the developer, also not Docker
 
 ## Start, at once
 
-1. Run `<remote> app` in the background. It starts the app with the project's start file, `start.mjs`, and keeps it up. No start file yet, or it no longer works: read how the project starts, and write it. The command names its place and its form. Meanwhile build the server in the background: `<remote> run "<build>"`.
+1. The writer started the app: `<remote> app wait` says when it is up. It runs the project's start file, `start.mjs`. None yet, or it no longer works: read how the project starts, write it, and run `<remote> app` in the background. The command names its place and its form. Meanwhile build the server in the background: `<remote> run "<build>"`.
 2. The file holds only what starts: services, tables, demo data, server, page, and the settings of the tests. Throwaway values only, no real secret, no notes. The tests get a database of their own. That of the app gets `keep: true`: its first data is made once. So what fills it does nothing when the rows are there. Has the project a setting for its login limit? Switch the limit off. The file, `signin.mjs` and the kept data belong to every task of the project: add what is missing, and take nothing out.
    - The data of one ticket goes into the running app: `<remote> app fill [<service>] <file>`, never by a restart, and never into another database or that of the tests. It comes back by itself when the app starts again. Data or accounts that every ticket needs: the same with `--always`. A corrected version of a file that is kept: `--instead`.
    - The project has a web app that uses the changed server: it starts too, also when the ticket changes only the server. The developer tries it through the page. Give it the server's address in its `env`, under the exact name that the app reads: no `.env` file of the project wins over that.
@@ -29,7 +29,7 @@ On this PC start, install and close no program of the developer, also not Docker
 
 ## Try
 
-When the writer says that the code is committed, run `<remote> app wait`: it brings the commit into the running app, so never start it again. Do this first, before you read or prepare anything: the check waits for it. Try the main example first. It does something else than the plan? Then answer at once. Then try all others, and tell all faults in one answer: one fix takes them all. After a fix, try only the examples you are told.
+When the writer says that the code is committed, run `<remote> app wait`: it brings the commit into the running app, so never start it again. Do this first. Try the main example first. It does something else than the plan? Then answer at once. Then try the others, and tell all faults in one answer: one fix takes them all. A Small task: only the main one and what no test can show. After a fix, try only the examples you are told.
 
 Try what a request proves with a request. Only an example that lives on a page needs real clicks, as the right role, to the end of the flow. The browser is ready, so write only the clicks:
 
@@ -41,7 +41,7 @@ console.log(await page.getByRole('dialog').innerText());
 await close();
 ```
 
-Wait for what you expect to see, never a fixed pause. A script that stops prints why, and the path of a picture of the page then: look at it, then correct the script. Is the example about right to left or a narrow window? Try it so: `open(role, { viewport: { width: 390, height: 900 } })`.
+Wait for what you expect to see, never a fixed pause. A picture goes into your temp folder, never into the project. A script that stops prints why, and the path of a picture of the page then: look at it, then correct the script. Is the example about right to left or a narrow window? Try it so: `open(role, { viewport: { width: 390, height: 900 } })`.
 
 Answer with one block per example, nothing else:
 - the example, by its number (E1) and in a few words;
@@ -53,4 +53,4 @@ Do not judge or explain. Say what you could not try, and why. Long output stays 
 
 ## Stop
 
-Leave the app running. When you are told to stop, end your background command: it takes down all it started. It also stops by itself, two hours after the last commit or `app wait`. Start it again only when you are asked.
+Leave the app running. It belongs to the writer, and stops by itself. Start it again only when you are asked.
