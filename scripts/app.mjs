@@ -5,8 +5,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { appFile, appOf, dataFile, git, keepData, killTree, noLink, q, readJson, sleep, stateDir, topOf, win, writeJson } from './lib.mjs';
+import {
+  appFile,
+  appOf,
+  dataFile,
+  git,
+  keepData,
+  killTree,
+  noLink,
+  q,
+  readJson,
+  sleep,
+  stateDir,
+  textOf,
+  topOf,
+  win,
+  writeJson,
+} from './lib.mjs';
 import { APP, docker, HERE, sweepApps } from './own.mjs';
 
 const top = topOf(process.cwd()),
@@ -112,24 +129,75 @@ function put(app, { service, name, text }) {
 }
 /** Whose container it is: the process that ends it, and its PC, because several can use one Docker. */
 const markOf = (pid) => `${pid}@${HERE}`;
-/** Puts back the data that is kept, into all services or one. What no longer fits gives a line and stops nothing. */
-function fillAgain(only) {
-  for (const it of readJson(dataFile(top)) ?? []) {
-    if (only && goesInto(app, it.service).to[0] !== only) continue;
+/** The data that is kept, in its order: what every task needs, as far as this one has no version of its own, and the rest. */
+function dataKept() {
+  const all = readJson(dataFile(top)) ?? [],
+    end = all.findIndex((it) => !it.always);
+  return end < 0 ? { first: all, rest: [] } : { first: all.slice(0, end), rest: all.slice(end) };
+}
+/** Puts back that data, `first` or `rest`, into all services or one. What no longer fits gives a line and stops nothing. */
+function fillAgain(which, only) {
+  for (const it of dataKept()[which]) {
+    const [key, to] = goesInto(app, it.service).to;
+    if ((only && key !== only) || (which === 'first' && to?.isReady)) continue; // the ready copy holds it
     const why = put(app, it);
     console.log(why ? `app: data left out: ${why}` : `app: ${it.name} is filled in again`);
+  }
+}
+
+const MEMORY = /--tmpfs[ =](\/[^\s:]+)\S*/;
+/** The files that say how a database looks and what stands in it at first. */
+const SHAPES = /migrat|seed|schema|fixture|initiali[sz]|demo|\.(?:sql|prisma)$/i;
+/** The volume with the ready copy of a database. It has another name when the start file, the kept data or one of these files changed. */
+function readyOf(name) {
+  const lines = git(top, ['ls-files', '-s']).split('\n'),
+    shapes = lines.filter((line) => SHAPES.test(line) && !TESTS.test(line)),
+    from = [textOf(path.join(stateDir(top), 'start.mjs')), JSON.stringify(dataKept().first), ...(shapes.length ? shapes : lines)];
+  const hash = createHash('sha256').update(from.join('\n')).digest('hex').slice(0, 16),
+    all = `sanad-ready-${path.basename(stateDir(top))}-${name}-`.replace(/[^\w.-]/g, '');
+  return { all, volume: all + hash };
+}
+/** Copies between a container that does not run and a ready copy, with the image of that container. Did it go well? */
+function copyReady({ id, folder }, volume, command) {
+  const image = docker(['inspect', '--format', '{{.Config.Image}}', id]).stdout?.trim();
+  const how = ['run', '--rm', '--user', '0', '--entrypoint', 'sh', '--volumes-from', id, '-v', volume + ':/sanad-ready', image];
+  return docker([...how, '-c', command.replaceAll('{folder}', folder)]).status === 0;
+}
+/** Keeps a copy of each database whose service says `keep`, as it is now: with its tables and its first data. It stops for that moment. */
+async function makeReady() {
+  for (const [name, it] of Object.entries(app.services)) {
+    if (!it.keep || it.isReady || !it.client || ofTests(app, it)) continue;
+    const { all, volume } = readyOf(name);
+    it.paused = true;
+    const isCopied =
+      docker(['stop', '-t', '60', it.id]).status === 0 &&
+      copyReady(it, volume, 'mkdir -p /sanad-ready/data && cp -a {folder}/. /sanad-ready/data/ && touch /sanad-ready/done');
+    if (!isCopied) docker(['volume', 'rm', volume]);
+    it.paused = false;
+    await answers(() => docker(['exec', '-i', it.id, 'sh', '-c', it.client], { input: 'SELECT 1;\n' }).status === 0);
+    console.log(
+      `app: ${isCopied ? `a ready copy of ${name} is kept, and the next start takes it` : `no ready copy of ${name} could be made`}`,
+    );
+    // Three are enough: tasks beside each other may have other tables.
+    const old = docker(['volume', 'ls', '-q', '--filter', 'name=' + all]).stdout?.match(/\S+/g) ?? [],
+      ages = old.map((v) => [docker(['volume', 'inspect', '--format', '{{.CreatedAt}}', v]).stdout, v]).sort();
+    for (const [, v] of ages.slice(0, -3)) docker(['volume', 'rm', v]);
   }
 }
 
 /**
  * A throwaway container. Gives its name. A PC may stop it when nobody uses it; then it starts again.
  * With `build` its image is made from a folder of the commit, without what git ignores. `fill`: how it takes data, for `app fill`.
+ * A database lies in a volume of its container, not in memory, so its data stays when Docker starts it again. `keep`: its first data is made
+ * once, and each later start takes a copy of it.
  */
-async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill } = {}) {
+async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill, keep: isKept } = {}) {
   const id = `${path.basename(stateDir(top))}-${path.basename(top)}-${name}`.replace(/[^\w.-]/g, ''),
     image = id.toLowerCase(),
     [, options, folder] = /^(.*?)(\S+)$/.exec(build) ?? [],
     settings = Object.keys(env).map((key) => `-e ${key} `); // their values stand in no command
+  const [, database] = (!build && MEMORY.exec(args)) || [];
+  args = database ? args.replace(MEMORY, '-v $1') : args;
   let turn = 0,
     up = false;
   const begin = async () => {
@@ -141,10 +209,20 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
       throw new Error(`the image of ${name} cannot be built`);
     await needs;
     const all = `docker create --name ${id} --label ${APP}=${markOf(process.pid)} ${settings.join('')}${args}${build ? ` ${image} ${run}` : ''}`;
-    if (!((await sh(all, { env }, 'inherit')) && (!copy || (await copyInto(id, copy))) && (await sh('docker start ' + id, {}, 'inherit'))))
+    if (!((await sh(all, { env }, 'inherit')) && (!copy || (await copyInto(id, copy)))))
       throw new Error(`the service ${name} does not start`);
+    const { volume } = isKept && database ? readyOf(name) : {};
+    me.isReady =
+      !!volume &&
+      docker(['volume', 'inspect', volume]).status === 0 &&
+      copyReady(me, volume, 'test -f /sanad-ready/done && cp -a /sanad-ready/data/. {folder}/');
+    if (me.isReady) console.log(`app: ${name} starts from its ready copy`);
+    if (!(await sh('docker start ' + id, {}, 'inherit'))) throw new Error(`the service ${name} does not start`);
     const keep = async () => {
-      while ((await sh('docker wait ' + id)) && turn === mine && !app.ending) if (!(await sh('docker start ' + id))) break;
+      while ((await sh('docker wait ' + id)) && turn === mine && !app.ending) {
+        while (me.paused) await sleep(200);
+        if (!(await sh('docker start ' + id))) break;
+      }
       if (turn === mine) up = false;
     };
     up = true;
@@ -155,10 +233,13 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
       throw e;
     });
   };
-  containers.push(id);
   const ports = [...args.matchAll(/(?:-p|--publish)[ =](?:[\d.]+:)?(\d+):/g)].map((m) => m[1]);
   const [, client, around] = (!build && CLIENTS.find(([image]) => image.test(args))) || [];
-  app.services[name] = { id, ports, client: fill ?? client, around: fill ? undefined : around };
+  const me = { id, ports, client: fill ?? client, around: fill ? undefined : around, keep: isKept, folder: database };
+  app.services[name] = me;
+  containers.push(id);
+  if (database && !isKept && !ofTests(app, me))
+    console.log(`app: ${name} is built again at each start. \`keep: true\` in its options makes its first data once`);
   if (build) images.push(image);
   parts.push({ name, files, begin, runs: () => up });
   await begin();
@@ -193,7 +274,7 @@ async function follow(commit) {
     if (it.runs() && !files.some((f) => it.files?.test(f))) continue;
     console.log(`app: ${it.name} starts again`);
     await it.begin().catch((e) => (app.failed = e.message));
-    if (app.services[it.name]) fillAgain(it.name);
+    if (app.services[it.name]) for (const which of ['first', 'rest']) fillAgain(which, it.name);
   }
 }
 
@@ -251,7 +332,9 @@ const first = headOf(),
   tests = (settings) => Object.assign(app.tests, settings);
 const { default: go } = await import(pathToFileURL(path.join(stateDir(top), 'start.mjs')));
 await go({ port, service, program, answers, sh, tests, say, docs });
-fillAgain();
+fillAgain('first');
+await makeReady();
+fillAgain('rest');
 app.commit = first;
 console.log(['app: it runs', ...app.said].join('\n'));
 for (let seen = 0; ; await sleep(300)) {

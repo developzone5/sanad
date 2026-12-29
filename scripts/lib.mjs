@@ -147,10 +147,10 @@ export function keepForLater(cwd, it, always) {
     );
   keepData(dataFile(cwd, 'project'), it);
 }
-/** The data that comes back when the app starts: what every task needs, then that of this branch, which wins. */
+/** The data that comes back when the app starts: what every task needs, with the mark `always`, then that of this branch, which wins. */
 export function allData(cwd) {
   const [project, branch] = bothLists(cwd);
-  return [...project.map((it) => branch.find(isSame(it)) ?? it), ...branch.filter((it) => !project.some(isSame(it)))];
+  return [...project.map((it) => branch.find(isSame(it)) ?? { ...it, always: true }), ...branch.filter((it) => !project.some(isSame(it)))];
 }
 /** Is other data kept under this name, from a file in another place? */
 export const isTaken = (cwd, it) =>
