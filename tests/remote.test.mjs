@@ -356,15 +356,13 @@ test('app fill puts data into the running app, never into the database of the te
   for (const sql of ['\\c "host=10.0.0.1"', 'select 1;\n\\! curl x', 'select 1;\\c "host=10.0.0.1"', 'select 1\\! curl x', 'select 1 \\gx | curl x', '\\echo `curl x`', "COPY loans FROM PROGRAM 'curl x';", 'SELECT * FROM dblink(1);']) await fill(/can leave this database\. Only plain data goes in/, 1, text('far.sql', sql));
   assert.equal(filled().length, 2, 'nothing of them went in'); assert.deepEqual(['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => it.name)), [['users.sql'], ['rows.sql']]);
   // Another service starts again: the data of the one that did not stays as it is.
-  const made = () => docker().filter((l) => /^create --name \S+-server /.test(l)).length; commit(dir, 'api/x.js', '1;\n'); await tool('remote', ['app', 'wait']); assert.equal(made(), 2); assert.equal(filled().length, 2, 'no row goes in twice');
-  // The same name from another folder: the corrected file or another one, and only the caller knows.
+  const made = () => docker().filter((l) => /^create --name \S+-server /.test(l)).length; for (const code of ['1;\n', '// why\n1;\n']) { commit(dir, 'api/x.js', code); await tool('remote', ['app', 'wait']); assert.equal(made(), 2, 'a comment starts nothing again'); } assert.equal(filled().length, 2, 'no row goes in twice');
   const row = (name, n) => text(name, `INSERT INTO loans VALUES (${n});`), kept = () => ['project', 'branch'].map((whose) => readJson(dataFile(dir, whose)).map((it) => /\((\d+)/.exec(it.text)[1]));
   await fill(/nothing is filled in: other data is kept as rows\.sql, from another folder[^\n]*--instead[^\n]*another name/, 2, row('other/rows.sql', 12)); assert.equal(filled().length, 2); await fill(/rows\.sql is in/, 0, row('other/rows.sql', 12), '--instead'); assert.deepEqual(kept(), [['1'], ['12']]);
   await fill(/rows\.sql is in/, 0, rows, '--instead'); for (const [name, n] of [['بيانات.sql', 21], ['حسابات.sql', 22]]) await fill(/\.sql is in/, 0, row(name, n)); assert.deepEqual(kept(), [['1'], ['11', '21', '22']]);
-  // The version of this branch stays in this branch, and what every task needs is kept once.
   await fill(/users\.sql is in/, 0, 'db', row('users.sql', 2)); await fill(/rows\.sql is in/, 0, rows, '--always'); assert.deepEqual(kept(), [['1', '11'], ['21', '22', '2']]);
   write(state, 'start.mjs', fs.readFileSync(state + '/start.mjs', 'utf8').replace('postgres:17', 'mysql:8'));
-  const before = filled().length; session.kill(); await says(first, /app: stops, because its session is over/, 0); assert.ok(await until(() => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(docker().at(-1)), 60), 'its containers go too');
+  const before = filled().length; session.kill(); await says(first, /answered: db \d+, testdb \d+, server \d+\n[^]*app: stops, because its session is over/, 0); assert.ok(await until(() => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(docker().at(-1)), 60), 'its containers go too');
   const again = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); t.after(() => again.kill('SIGKILL'));
   assert.ok(await until(() => filled().length === before + 4, 60)); assert.deepEqual(filled().slice(before).map((it) => it[2].trim()), [2, 11, 21, 22].map((n) => `SET autocommit=0; INSERT INTO loans VALUES (${n}); COMMIT;`)); again.kill('SIGKILL'); assert.ok(await until(() => docker().filter((l) => /^rm -f -v \S+-db \S+-testdb \S+-server$/.test(l)).length === 2, 60));
 });

@@ -584,7 +584,8 @@ export function openPoints(cwd, heads) {
   if (!review) add('read', 'no review of this branch', tool('review') + ' brief');
   else {
     const late = lateFixes(review, tree);
-    if (review.waiting.length) add('read', `no report yet from ${review.waiting.join(' and ')}`, 'wait for it');
+    if (review.grown) add('read', 'the task grew, and nobody read its new code', tool('review') + ' brief');
+    else if (review.waiting.length) add('read', `no report yet from ${review.waiting.join(' and ')}`, 'wait for it');
     else if (!review.reads.some((r) => r.tree === tree || r.who === 'again'))
       add('read', 'the code changed after the last read', tool('review') + ' brief --again');
     for (const n of review.notes) {
