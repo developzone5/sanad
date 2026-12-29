@@ -1,4 +1,4 @@
-// A stand-in for Docker. It writes down what it is told, and `compose run` runs the command on this machine. No test needs a real one.
+// A stand-in for Docker: it writes down what it is told, and `compose run` runs the command here.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';

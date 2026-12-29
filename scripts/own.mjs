@@ -1,4 +1,4 @@
-// own.mjs: the project's own way to test and check one of its parts. The session finds it once, check keeps it in commands.json: { "<folder>/": { tests, before, quick, slow, compose, ci } }, and "" is the whole project.
+// own.mjs: the project's own way to test and check one of its parts, kept in commands.json. The part "" is the whole project.
 // Commands with `docker compose run` get containers of their own here: no published port, data in memory, nothing shared.
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,7 +28,7 @@ export const onlyDocker = (part) => !!part?.tests && commandsOf(part).every((cmd
 
 export const CI_FILE = /^\.github\/workflows\/|(?:pipelines[^/]*|gitlab-ci)\.ya?ml$|Jenkinsfile$/;
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 12);
-/** What CI says about a part: the files that name it, else all, without the versions of borrowed actions. */
+/** What CI says about a part: the files that name it, else all. */
 export function ciOf(top, folder) {
   const files = git(top, ['ls-files'])
       .split('\n')
@@ -50,7 +50,7 @@ export function ciChanged(top, folder, { ci = {} }) {
 
 const GONE =
   /^.*(?:is not recognized as an internal|command not found|: not found$|No module named|Error: Cannot find (?:module|package) '(?![./]|@\/|\w:)|executable file not found|spawnSync docker ENOENT|No \.NET SDKs|no such service|no configuration file provided|env file .* not found|(?:error during connect|(?:failed|unable|cannot) to connect to the docker)).*$/im;
-/** Why a command could not even begin here: a package, a tool or Docker is missing. '' when it did begin. */
+/** Why a command could not even begin here, or ''. */
 export function cannotStart({ code, ran, text = '', cwd }) {
   const line = code && !ran ? GONE.exec(text)?.[0].trim().slice(0, 200) : '';
   const [, module] = /No module named '?([\w-]+)/.exec(line) ?? [];

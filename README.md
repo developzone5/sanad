@@ -34,8 +34,9 @@ An invented example, from a library:
 2. **Your go.** You read, ask, and correct. Sanad waits, in a small task too, and no commit passes before your answer. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
 3. **The build.** Sanad writes the code and the tests, the way your project does it.
 4. **The two reviewers.** They did not write the code. One asks: is the job done, everywhere? The other asks: what breaks it? Each fault is fixed, or refused with a proof. A small task has one reviewer for both. Meanwhile another helper starts your app with throwaway data and tries E1 and E2.
-5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it, and write `push`.
-6. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
+5. **The link to try.** The page now begins with what was really done: what was seen for E1 and E2, each fault and how it was solved, and all the code that changed, file by file, with its old and new lines from Git. For each role it has a link to the changed page that Sanad opened itself, a test account, and at most three steps. Then Sanad waits: you try it.
+6. **The walk through the code.** Sanad shows you each back-end file that changed, one at a time: the lines, what they do, why so and not the other way, and one short question. It waits for you at each one. Something is not right? Say so, and it is fixed. After that come the pages, where "skip" is enough. You have seen enough? Write `push` at any moment, and it goes out.
+7. **The push.** Sanad asks you, and names what goes where. Your yes sends it. It asks again before it opens the pull request. After a later change, such as a comment of a colleague, the pull request is one commit again: Sanad asks, and names the commits that it replaces, the files that differ, and the branches that still stand on the old ones. It never replaces a commit that somebody else put there, and never takes back what others merged in between. It never merges: you do.
 
 ## What you need
 
@@ -95,14 +96,15 @@ It shows `Sanad (sanad)` with its version, and four helpers: `reader`, `reviewer
    go
    ```
 
-4. At the end, open the page and the link of the app, and do the steps. All is right? Type:
+4. At the end, open the page and the link of the app, and do the steps. Say that you tried it, and Sanad walks through the code with you.
+5. All is right? Type:
 
    ```text
    push
    ```
 
-5. Claude Code asks for the push. Read where it goes, then answer.
-6. You are done with the app? Type:
+6. Claude Code asks for the push. Read where it goes, then answer.
+7. You are done with the app? Type:
 
    ```text
    I am done with the app
@@ -234,7 +236,7 @@ The terminal stays in short English.
 
 Before the plan you see the fault yourself: a link into the app as it is now, the login, two clicks. Whoever saw it understands the plan.
 
-Do you build the back-end and a colleague the front-end? Then you get a technical plan beside the plan, one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. The button in the corner of each page changes between dark and light, and keeps your choice. The technical plan also comes when a task brings a new request, table or cache. For any other task say "Make a technical plan". Sanad checks that every file in it is really there.
+Do you build the back-end and a colleague the front-end? Then you get a technical plan beside the plan, one page to send: what each side does, the request between them, and each technical decision with its reason and the way that was not taken. The button in the corner of each page changes between dark and light, and keeps your choice. For any other task say "Make a technical plan". Your own page holds the technical decisions in every task: what Sanad used, instead of what, why, and the rule for any project. After the build it names those that came up on the way too, and a reviewer looks for each one in the code. Sanad checks that every file in it is really there.
 
 ### A second PC
 
@@ -258,7 +260,7 @@ git config --global sanad.remoteAddress 192.0.2.7
 - It does not answer, or something is missing there? Everything runs on your own PC, and one line says why.
 - It is nearly full? Your own PC takes the next check when it has clear room.
 - Up to three tasks at the same time each get their own copy of the code.
-- The jobs of one task go in order: first the app is on the last commit, then the check, then `prove`. A job waits when the memory there is short, and one line says why. Nothing else runs there? Then it starts anyway.
+- The jobs of one task go in order: first the app is on the last commit, then the check, then `prove`. A job waits when the memory there is short, and one line says why. A check that still waits when you commit again takes the new commit by itself. Nothing else runs there? Then it starts anyway.
 - The guard refuses a direct build, test or type check on your own PC, such as `dotnet test`, and names the way that runs there. Formatters are free. It allows them as before when the second PC is known to be off.
 - What a task left there without a living session, such as its containers, is taken down by the next job. Sanad touches only containers that carry its own label.
 

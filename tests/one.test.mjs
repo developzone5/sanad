@@ -1,4 +1,4 @@
-// One commit in a pull request, always: what a push may replace, and what a pull request shows.
+// One commit in a pull request, always.
 // Each case is a real repository. Mona is a colleague with a clone of her own.
 import { describe, it as test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -13,7 +13,7 @@ const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*
 const PATH = /^((?:[^\s/:]+\/)+)([^\s/]+\.\w+(?::[\d-]+)?)$/;
 /** Arabic words in a row with the numbers between them, or all that stands in brackets without a Latin letter. */
 const ARABIC = /(?<=\()[^()A-Za-z]*\p{scx=Arabic}[^()A-Za-z]*(?=\))|\p{scx=Arabic}+(?:[\s\d.,:/-]+\p{scx=Arabic}+)*/gu;
-/** Latin words in a row with all between them, such as `C#` or `Release 5 (beta)`, and a number with a sign, such as -5 or 90%. */
+/** Latin words in a row with all between them, such as `Release 5 (beta)`, and a number with a sign. */
 const LATIN =
   /(?:(?<=^|[\s(«"'])[.@#$~/\\-]+)?(?:\d[\d.,]*)?[A-Za-z](?:[^\p{scx=Arabic}()]|\([^\p{scx=Arabic}()]*\))*|(?<![\d.,])[+−-]?\d+(?:[-–+/]\d+)+%?|(?<![\d.,])[+−-]\d[\d.,]*%?|\d[\d.,]*%/gu;
 
@@ -41,9 +41,9 @@ const SAYS = {
 /** The row of the task that says which side changes, and how a text names each side. */
 const SIDE_ROW = /^\s*\|[\s*]*(?:Side|الجهة)[\s*:]*\|/i;
 const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
-/** Do both sides change? The row of the side names them before its colon. */
-export const isBoth = (lines) =>
-  lines.some((line) => SIDE_ROW.test(line) && Object.values(SIDES).every((side) => side.test((cellsOf(line)[1] ?? '').split(':')[0])));
+/** `front-end: the page. back-end: the rule`: a piece for each, [its names, what is said]. */
+const NEXT_SIDE = /(?<=:.*[.;؛،·]\s*)(?=(?:و\s?|and )?(?:the )?(?:(?:front|back)[- ]?end|(?:ال)?(?:فرونت|باك)[- ]?اند)\s*:)/i;
+const sidesIn = (line) => (cellsOf(line)[1] ?? '').split(NEXT_SIDE).map((piece) => /^([^:]*):?\s*(.*)$/.exec(piece).slice(1));
 /** The class of a line that begins with a sign. */
 const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '§': 'said' };
 const GOOD = { '✔': 'good', '✘': 'bad', '+': 'good', '-': 'bad' };
@@ -320,11 +320,10 @@ export function pageOf(markdown, isTech, ...folders) {
     return `<details class="file"><summary><b dir="ltr">${words(own)}</b><small dir="ltr"><ins>+${size.plus}</ins> <del>−${size.minus}</del></small><small dir="ltr">${words(folder ?? '')}</small>${told('was', was)}${told('now', now)}</summary>${html && `<div class="code">${html}</div>`}</details>`;
   }
   /** `front-end: only the page of loans`: each side as a colored word, then what is said about it. */
-  function sidesOf(text) {
-    const [, names, more = ''] = /^([^:]*):?\s*(.*)$/.exec(text),
-      known = Object.keys(SIDES).filter((side) => SIDES[side].test(names)),
+  function sidesOf([names, more]) {
+    const known = Object.keys(SIDES).filter((side) => SIDES[side].test(names)),
       shown = known.length ? known.map((side) => [side, says.sides?.[side] ?? side]) : [['', names.trim()]];
-    return tag('p', text, shown.map(([side, name]) => `<b class="side ${side}">${words(name)}</b>`).join('') + ' ' + inline(more));
+    return tag('p', names + more, shown.map(([side, name]) => `<b class="side ${side}">${words(name)}</b>`).join('') + ' ' + inline(more));
   }
   /** The order: the title with the ticket and the side that changes, the task, "What was done" when there is one, the rest of the plan.
    *  Folded: 7 and later, all without a number after the plan began, and the small parts of "What was done". */
@@ -336,7 +335,7 @@ export function pageOf(markdown, isTech, ...folders) {
       task = parts.splice(first, (end < 0 ? parts.length : end) - first),
       done = new Set(parts.slice(1, first)),
       link = task[0].findIndex((line) => ONLY_LINK.test(line)),
-      sides = task[0].filter((line) => SIDE_ROW.test(line)).map((line) => sidesOf(cellsOf(line)[1] ?? ''));
+      sides = task[0].filter((line) => SIDE_ROW.test(line)).flatMap((line) => sidesIn(line).map(sidesOf));
     if (first && link > 0) parts[0].splice(1, 0, ...task[0].splice(link, 1));
     task[0] = task[0].filter((line) => !SIDE_ROW.test(line));
     parts.splice(Math.min(first, 1), 0, ...task);
@@ -361,7 +360,7 @@ export function pageOf(markdown, isTech, ...folders) {
       if (!open && size > 1 && (done.has(own) ? size === 3 : size === 2 && (number > 6 || !number))) {
         const heading = own[0].replace(/^#+\s+(?:\d+[.)]\s*)?/, '');
         if (done.has(own) && !blocks(own.slice(1), part)) continue; // its rows went to the examples
-        html += `<details${number === 7 ? ' class="check"' : ''}><summary>${tag('h' + size, heading, inline(heading))}${number === 7 ? '<!-- sum -->' : ''}</summary>`;
+        html += `<details${number === 7 ? ' class="check"' : /technical decision|القرارات التقنية/i.test(heading) ? ' open' : ''}><summary>${tag('h' + size, heading, inline(heading))}${number === 7 ? '<!-- sum -->' : ''}</summary>`;
         open = size;
         own.shift();
       }

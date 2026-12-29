@@ -1,4 +1,4 @@
-// The second PC, with a stand-in for ssh: what goes there, what stays here and why, and that nothing is left behind.
+// The second PC, with a stand-in for ssh.
 import { describe, it as test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -55,7 +55,16 @@ test('a second check there knows what the first one found', async () => {
   const { dir, work, tool } = twoPcs(Object.fromEntries(Object.entries(PROJECT).map(([name, text]) => ['a/' + name, text])));
   commit(dir, 'a/late.js', PROJECT['late.js'].replace('10', '9')); lateAfter(dir, 20);
   await says(tool('check'), /check: FAILED[^]*the 11th is late/, 1); fs.renameSync(work + '/code', work + '/old');
-  await says(tool('check'), /check: FAILED[^]*the 11th is late[^]*1 command\(s\) passed before on this same code and did not run again/, 1);
+  await says(tool('check'), /check: FAILED.* 0 changed file\(s\) since the last check, where 1 test file\(s\) failed[^]*the 11th is late/, 1);
+});
+test('a check that waits there takes the newer commit, and `--only` keeps its own', async (t) => {
+  const { dir, work, tool } = twoPcs(), code = work + '/code', app = (commit) => writeJson(path.join(work, 'state', path.basename(stateDir(code)), 'app-code.json'), { pid: process.pid, commit, tests: {}, said: [] });
+  await tool('remote', ['run', 'node -v']); writeJson(work + '/runs/app.json', { pid: process.pid, owner: topOf(dir), commit: 'x', kind: 'run', app: true, code }); t.after(() => fs.rmSync(work + '/runs/app.json', { force: true })); app('older');
+  const head = () => sh(dir, 'rev-parse', 'HEAD'), waits = () => until(() => fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 60), old = head();
+  const only = tool('check', ['--only', 'tests/late.test.js']); assert.ok(await waits()); lateAfter(dir, 20); await new Promise((go) => setTimeout(go, 5000)); app(old);
+  assert.doesNotMatch(await says(only, /check: passed/, 0), /newer commit/); app('older');
+  const all = tool('check'); assert.ok(await waits()); lateAfter(dir, 21); assert.ok(await until(() => sh(code, 'rev-parse', 'HEAD') === head(), 60)); app(head());
+  await says(all, /waits on[^]*: a newer commit came[^]*check: FAILED/, 1);
 });
 test('prove runs there, beside a check, and no quote of the rule is lost on the way', async () => {
   const { tool } = twoPcs();
