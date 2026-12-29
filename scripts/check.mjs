@@ -56,8 +56,9 @@ const declared = (text) =>
  * The commands that prove a change of these files. Jobs of one lane run in order; lanes run side by side.
  * `parts` holds the project's own commands. Null: only choose the tests, whatever is installed here.
  * `alone`: only these files, not what uses them. `why(file)`: why CI does not run a test file, or ''. Then all such files run here.
+ * `same`: the files whose code runs as before. They are linted, and choose no test.
  */
-export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why } = {}) {
+export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why, same = new Set() } = {}) {
   const known = parts ?? {},
     inPart = Map.groupBy(changed, (f) => own.partOf(known, f)),
     all = changed;
@@ -92,6 +93,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     later: all.filter((f) => E2E.test(f)),
     ownTests: [],
     bare: !parts,
+    works: (files) => files.filter((f) => !same.has(f)),
   };
   /** One lane of its own. Several groups of tests run one after the other in it. */
   plan.add = (dir, kind, cmd, groups = [undefined]) =>
@@ -146,7 +148,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     if (!files.length) continue;
     let tests = [];
     if (part.tests) {
-      const chosen = planFor(top, files, { alone, parts: null, why }); // as for any other project of this kind
+      const chosen = planFor(top, files, { alone, parts: null, why, same }); // as for any other project of this kind
       for (const list of ['tests', 'left', 'rest', 'server']) plan[list].push(...chosen[list]);
       const nearest = [...new Set(chosen.tests)].filter((f) => has(f) && !chosen.rest.includes(f));
       tests = [nearest, ...groupsOf([...new Set(chosen.rest)].filter(has))];
@@ -195,8 +197,8 @@ function node(plan, dir, files) {
   else if (scripts.build) add('build', `${pm} run build`);
 
   const code = plan.tracked.filter((f) => f.startsWith(dir) && JS.test(f) && !E2E.test(f)),
-    seen = new Set(files);
-  for (let wave = files; wave.length;) {
+    seen = new Set(plan.works(files));
+  for (let wave = [...seen]; wave.length;) {
     const from = any(
       wave.map((f) => (stem(f) === 'index' ? path.posix.basename(dirOf(f)) : stem(f))),
       '["\'`/]',
@@ -245,7 +247,7 @@ function dotnet(plan, _, files) {
   plan.server.push(...product.filter((f) => /\.[cf]s$/.test(f)));
 
   const helpers = code.filter((f) => !product.includes(f) && !hasTests(f)), // what the tests themselves are built on
-    names = [...new Set([...product, ...helpers].flatMap((f) => [...declared(read(f)), stem(f)]))],
+    names = [...new Set(plan.works([...product, ...helpers]).flatMap((f) => [...declared(read(f)), stem(f)]))],
     about = any(names),
     routes = names.filter((n) => /Controller$/.test(n)).map((n) => '/' + n.slice(0, -10).toLowerCase());
   const covered = new Set(suites); // what the test projects build along with them
@@ -353,22 +355,11 @@ function usesDatabase({ tracked, read, tests }) {
 /** The first of these files whose code changed, not only its texts and comments. */
 function logicChanged(top, sha, files) {
   if (!files.length) return undefined;
-  const parts = git(top, [
-      '-c',
-      'core.quotePath=false',
-      'diff',
-      '--no-renames',
-      '--no-color',
-      '--no-ext-diff',
-      '--src-prefix=a/',
-      '--dst-prefix=b/',
-      '-U0',
-      sha,
-    ]).split(/^diff --git /m),
+  const parts = lib.diffOf(top, sha),
     bare = (l) => l.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""').replace(/\/\/.*|^\s*[#*].*|\s+/g, '');
   return files.find((f) => {
-    const lines = parts.find((part) => part.split('\n')[0].endsWith(` b/${f}`))?.split('\n') ?? [],
-      side = (sign) => lines.filter((l) => l[0] === sign && !/^(?:\+\+\+|---) /.test(l)).map((l) => bare(l.slice(1)));
+    const lines = parts.find((part) => part.file === f)?.lines ?? [],
+      side = (sign) => lines.filter((l) => l[0] === sign).map((l) => bare(l.slice(1)));
     return side('+').join('') !== side('-').join('');
   });
 }
@@ -392,7 +383,7 @@ function failure(j, old = []) {
 }
 
 const SETTING = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
-/** Each skipped test with the setting that it lacks: named in its reason, else read by its file or by what that uses. */
+/** Each skipped test with the setting that it lacks. */
 function skippedLines(skipped, { tracked, read, tests }) {
   const reads = (f) => (read(f).match(new RegExp(lib.READS, 'g')) ?? []).map((r) => r.match(/\w+$/)[0]),
     helpers = tracked.filter((f) => isCode(f) && /test|spec|fixture/i.test(f) && !tests.includes(f) && reads(f).length);
@@ -449,10 +440,7 @@ async function redBefore(top, sha, jobs, ignored, proven) {
     open = jobs.filter((j) => j.kind === 'test' && !j.hung && j.files?.length && j.failed && named(j).length === j.failed),
     asked = open.filter((j) => named(j).some((it) => !isProven(it) && !LOST.test(it.why))),
     there = new Set(git(top, ['ls-tree', '-r', '--name-only', '-z', sha]).split('\0')),
-    filesOf = (j) => {
-      const own = named(j).map((it) => j.files.filter((f) => isIn(it, f)));
-      return own.every((some) => some.length) ? own.flat() : j.files; // one that shows no file: all of its job
-    },
+    filesOf = (j) => (redFilesOf(j).length ? redFilesOf(j) : j.files), // one that shows no file: all of its job
     files = [...new Set(asked.flatMap(filesOf))].filter((f) => there.has(f));
   let why = jobs.some((j) => j.kind === 'test') && !open.length ? 'the output of the tests does not name each failed one' : '';
   if (files.length) {
@@ -481,7 +469,13 @@ const isBig = (top, f) => lib.attempt(() => fs.statSync(path.join(top, f)).size,
 /** The files of the tests that failed. */
 const redFiles = ({ files = [], text }) =>
   failuresOf(text).flatMap((it) => files.filter((f) => f.endsWith(it.file) || it.file.replaceAll('\\', '/').endsWith(f)));
-/** Does a test, or a file that it names, use this ignored thing: a big file, or a folder with code? */
+/** The files of the tests that failed here and not before this change. None: the output does not say all of them. */
+function redFilesOf(j, old = []) {
+  const named = j.kind === 'test' && !j.hung ? failuresOf(j.text).filter((it) => !j.late?.includes(it.name)) : [],
+    files = named.filter((it) => !old.includes(it.name)).map((it) => (j.files ?? []).filter((f) => isIn(it, f)));
+  return named.length === j.failed && files.every((some) => some.length) ? files.flat() : [];
+}
+/** Does a test, or a file that it names, use this ignored thing? */
 function unknownTo(tests, top, f) {
   const code = () => lib.linesOf(top, ['ls-files', '-o', '-i', '--exclude-standard', '--', f]).some(isCode);
   if (f.endsWith('/') ? !code() : !isBig(top, f)) return false;
@@ -526,7 +520,7 @@ async function keep(top, [folder, ...options]) {
   if (code === 0) console.log(`Kept for ${dir || 'the whole project'}. Every later task uses them.`);
   return code;
 }
-/** Runs the commands of one part once: on the tests of the change, else on a test file from the fullest folder. */
+/** Runs the commands of one part once. */
 async function tryOut(top, dir) {
   const part = readJson(own.keptFile(top))[dir],
     changed = changedSince(top, lib.baseOf(top).sha).filter((f) => f.startsWith(dir)),
@@ -591,15 +585,17 @@ async function main(args) {
     parts = own.partsOf(top);
   // What a passed check saw needs no second run. It saw no commands that were kept later, and not what CI leaves out for another base.
   const into = lib.intoOf(top),
-    passed = lib.lastPassed(top, base.sha),
+    before = lib.lastChecked(top, base.sha),
     seenOn = (code) => {
       const seen = readJson(lib.checkFile(top, code));
       return seen?.into === into && !Object.values(parts).some((part) => part.at > seen.at) ? seen : null;
     },
-    last = seenOn(passed) ? passed : '',
-    { green = {}, proven = [] } = (!loose.length && seenOn(tree)) || {}, // what a check of exactly this code found, though it did not pass
+    last = seenOn(before) ? before : '',
+    redThen = seenOn(before)?.red ?? [], // what that check saw is green but these
+    { proven = [] } = (!loose.length && seenOn(tree)) || {}, // what a check of exactly this code found, though it did not pass
     changed = changedSince(top, base.sha),
     fresh = last ? changedSince(top, last) : changed,
+    since = (rev) => new Set([...lib.onlyRemarks(top, rev)].filter((f) => !isTest(f))), // a comment may set up a test
     texts = new Map(),
     ci = ciFor(top, {
       base: into,
@@ -607,8 +603,8 @@ async function main(args) {
       tracked: git(top, ['ls-files', '-z']).split('\0').filter(Boolean),
       read: (f) => texts.get(f) ?? texts.set(f, lib.textOf(path.join(top, f))).get(f),
     }),
-    whole = planFor(top, changed, { why: ci }),
-    plan = last ? planFor(top, fresh, { why: ci }) : whole;
+    whole = planFor(top, changed, { why: ci, same: since(base.sha) }),
+    plan = last ? planFor(top, [...new Set([...fresh, ...redThen])], { why: ci, same: since(last) }) : whole;
   const byCommand = whole.ownTests.length > 0;
   if (plan.unknown.length) {
     const folder = plan.unknown[0].split('/').slice(0, -1)[0] ?? '';
@@ -616,19 +612,13 @@ async function main(args) {
     return 2;
   }
 
-  // What passed on exactly this code does not run again. A build does, for its tests.
-  const idOf = (j) => `${j.name}: ${j.cmd.replaceAll(path.join(top), '')}`,
-    isGreen = (j) => Object.hasOwn(green, idOf(j)),
-    kept = plan.lanes.flat().filter(isGreen),
-    lanes = plan.lanes.filter((lane) => !lane.every(isGreen)).map((lane) => lane.filter((j) => j.kind === 'build' || !isGreen(j))),
-    fromNow = plan.missing.length ? [] : await runPlan(lanes, reports);
+  const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports);
   await lateAgain(
     top,
-    fromNow.filter((j) => j.code),
+    done.filter((j) => j.code),
     reports + '-again',
   );
-  const done = [...fromNow, ...kept.filter((j) => !fromNow.some((it) => idOf(it) === idOf(j))).map((j) => ({ ...j, ...green[idOf(j)] }))],
-    red = done.filter((j) => j.code !== 0),
+  const red = done.filter((j) => j.code !== 0),
     ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
     lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
     compared = red.length && !lacks.length && !red.some(cannotStart),
@@ -639,21 +629,18 @@ async function main(args) {
     skipped = tests.flatMap((j) => j.skipped),
     problems = [...plan.missing, ...failed.map((j) => failure(j, old.get(j)))],
     notes = [];
-  if (lacks.length)
-    notes.push(`Whether a red test was red before this change too, nobody can say: it uses ${few(lacks)}, which git ignores`);
-  if (apart)
-    notes.push(`Whether a red test was red before this change too, nobody can say: ${apart}. The next check tries only that again`);
-  if (kept.length) notes.push(`${kept.length} command(s) passed before on this same code and did not run again`);
+  const why = lacks.length ? `it uses ${few(lacks)}, which git ignores` : apart && apart + '. The next check tries only that again';
+  if (why) notes.push('Whether a red test was red before this change too, nobody can say: ' + why);
   const late = done.flatMap((j) => j.late ?? []);
   if (late.length) notes.push(`${late.length} test(s) hit their time limit beside the others and passed alone: ${few(late)}`);
-  if (old.size) {
-    const names = [...old.values()].flat();
+  const oldRed = [...old.values()].flat(),
+    names = [...new Set([...oldRed, ...((last && !fresh.length && seenOn(last).before) || [])])]; // the same code again: old faults are still there
+  if (names.length)
     notes.push(
       `For the hand-over: ${names.length} test(s) are red before this change too, in the same way on ${base.sha.slice(0, 8)}: ${few(names)}`,
     );
-    // Green must stand on something that passed.
-    if (ran <= names.length) problems.push('no test that covers the change passed: all of them are red before this change too');
-  }
+  // Green must stand on something that passed.
+  if (old.size && ran <= oldRed.length) problems.push('no test that covers the change passed: all of them are red before this change too');
   if (skipped.length) problems.push(`${skipped.length} test(s) that cover the change were skipped:\n${skippedLines(skipped, whole)}`);
   for (const j of tests)
     if (j.code === 0 && !j.ran && !j.skipped.length) problems.push(`${j.name} was started and no test ran in it: its output names none`);
@@ -667,8 +654,7 @@ async function main(args) {
     if (logic) problems.push(`no test covers this change of logic in ${logic}`);
     else notes.push('For the hand-over: no test covers this change');
   }
-  const lines = git(top, ['diff', '-U0', base.sha]).split('\n'),
-    raw = lines.some((l) => /^[+-]/.test(l) && RAW_SQL.test(l)) && 'raw SQL in the change',
+  const raw = lib.diffOf(top, base.sha).some(({ lines }) => lines.some((l) => RAW_SQL.test(l))) && 'raw SQL in the change',
     sql = changed.find((f) => /\.sql$|(^|\/)migrations?\//i.test(f)) ?? raw;
   if (sql && !byCommand && !usesDatabase(whole)) problems.push(`no test against a real database ran, and the change needs one (${sql})`);
   if (whole.left.length)
@@ -687,18 +673,18 @@ async function main(args) {
   }
   if (whole.later.length) notes.push('Not run here, tell the developer: ' + few(whole.later));
 
-  const ok = !problems.length;
+  const ok = !problems.length,
+    // Nothing is wrong but tests whose files are known: the next check needs only these, and what changes until then.
+    reds = failed.map((j) => redFilesOf(j, old.get(j))),
+    isOnly = problems.length === failed.length && reds.every((files) => files.length);
   if (!loose.length && !dirty(top).length && lib.treeOf(top) === tree)
     lib.writeJson(lib.checkFile(top, tree), {
       ok,
       why: problems.map((x) => x.split('\n')[0]).join('; '),
       into,
       at: Date.now(),
-      green: Object.fromEntries(
-        done
-          .filter((j) => j.code === 0 && !j.skipped?.length && (j.kind !== 'test' || j.ran))
-          .map((j) => [idOf(j), { code: 0, ran: j.ran, failed: 0, skipped: [], text: '' }]),
-      ),
+      ...(isOnly && { red: [...new Set(reds.flat())] }),
+      before: names,
       proven,
     });
   else
@@ -707,7 +693,7 @@ async function main(args) {
     );
   console.log(
     [
-      `check: ${ok ? 'passed' : 'FAILED'} in ${Math.round((Date.now() - start) / 1000)} s, ${last ? `${fresh.length} changed file(s) since the last passed check, ${changed.length} on the branch` : `${changed.length} changed file(s) since ${base.name}`}, ${ran} test(s) ran: ${done.map((j) => j.name).join(', ') || 'nothing to build or test'}.`,
+      `check: ${ok ? 'passed' : 'FAILED'} in ${Math.round((Date.now() - start) / 1000)} s, ${last ? `${fresh.length} changed file(s) since the last ${redThen.length ? `check, where ${redThen.length} test file(s) failed` : 'passed check'}, ${changed.length} on the branch` : `${changed.length} changed file(s) since ${base.name}`}, ${ran} test(s) ran: ${done.map((j) => j.name).join(', ') || 'nothing to build or test'}.`,
       ...problems,
       ...notes,
     ].join('\n- '),

@@ -2,13 +2,13 @@
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
 const USAGE = `plan <file> [<file with the ticket and the developer's words>] | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
 tech [<file with a technical plan>, else its form is printed] | read [<file with the answers of the reader>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
-answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read|one|base> "<words the developer typed>"`;
+answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { changedSince, isCode, isTest, PROSE, sameKind } from './check.mjs';
-import { cellsOf, explained, isArabic, isBoth, pageOf, partOf } from './html.mjs';
+import { changedSince, isCode, isTest, planFor, PROSE, sameKind } from './check.mjs';
+import { cellsOf, explained, isArabic, pageOf, partOf } from './html.mjs';
 import * as lib from './lib.mjs';
 import { claim } from './room.mjs';
 import { stamp, timePart } from './time.mjs';
@@ -186,7 +186,7 @@ function likeThese(from, to) {
   return `## How this project does it: \`git show ${from.slice(0, 12)}:<file>\`\n\n- Guides: ${guides.join(', ') || 'none'}\n${lines.join('\n')}\n\n`;
 }
 
-/** What is newer on these branches. Git joins it with the change in its own store, so no folder changes. */
+/** What is newer on these branches. No folder changes. */
 function movedOn(commit, names) {
   let lines = '';
   for (const name of new Set(names.map((n) => 'origin/' + n))) {
@@ -219,10 +219,21 @@ function hand(readers, text, commit, also = '') {
 const linesOf = (text) => text.split(/\r?\n/).map((l) => l.replace(/^[\s>*`-]+|[\s*`]+$/g, ''));
 const WHOLE = 'The whole report is needed again, with these lines';
 const has = (lines, name) => lines.some((l) => new RegExp(`^${name}\\W*\\|`, 'i').test(l));
-/** What decides something, as the reviewers named it. */
-const checksOf = () => [
-  ...new Set(review.reads.flatMap((r) => linesOf(textOf(place('report', r.who)))).filter((l) => /^Check\W*\|/i.test(l))),
+/** What the reviewers named with this word: `Check`, what decides something, or `Choice`, a technical decision. */
+const named = (word) => [
+  ...new Set((review?.reads ?? []).flatMap((r) => linesOf(textOf(place('report', r.who))).filter((l) => has([l], word)))),
 ];
+/** The heading of the technical decisions, in the plan and in "What was done". */
+const DECISIONS = /^###.*(?:technical decision|القرارات التقنية).*\n([^]*?)(?=^#|$(?![^]))/im,
+  NO_DECISION = /^\W*(?:no decision|لا قرار):.*\p{L}{2}/imu,
+  DECISION_FORM =
+    '### Technical decisions (القرارات التقنية), | what we use | instead of | why it is better here | the rule for any project |, or No decision: <why>';
+/** The rows of the decisions in this text. Undefined: it says nothing about them. */
+function decisionsIn(text) {
+  const [, own = ''] = DECISIONS.exec(text) ?? [],
+    rows = own.split('\n').filter((line) => cellsOf(line).length > 3 && isFull(cellsOf(line)));
+  return rows.length > 1 || NO_DECISION.test(text) ? rows : undefined; // the first one names the columns
+}
 /**
  * Takes in a report: new notes, and in the second read a verdict on each earlier one. Of a later part only the new lines count.
  * Without a file it comes from the reviewer itself, on standard input.
@@ -255,6 +266,8 @@ function add(who, from) {
     fail(`${name} names nothing that decides (\`Check | <what is decided> | ...\`). ${WHOLE}`);
   const unread = !later && who !== 'two' && !has(lines, 'Read') && `${name} names no file it opened (\`Read | <files>\`). `;
   if (unread && !from) fail(unread + WHOLE);
+  if (!later && who === 'one' && !from && !has(lines, 'Choice'))
+    fail(`${name} names no technical decision (\`Choice | <file>:<line> | ...\`, or \`Choice | none\`). ${WHOLE}`);
   for (const n of asked) {
     const [, verdict, , why] = verdicts.get(n.id);
     if (/closed/i.test(verdict)) n.closed = true;
@@ -286,7 +299,7 @@ function show() {
     return say(`The reader could not answer all. Put each answer into its place in the plan, and keep it again:\n- ${gaps.join('\n- ')}`);
   if (!pr) say(textOf(planFile) ? 'The plan of this branch: ' + planPlaces : 'No plan is kept for this branch yet.');
   if (waits) return say(give());
-  const checks = !review || review.reads.some((r) => r.who === 'again') ? [] : checksOf();
+  const checks = !review || review.reads.some((r) => r.who === 'again') ? [] : named('Check');
   if (checks.length) say('What decides, and who still gets past it:\n- ' + checks.join('\n- '));
   for (const n of open)
     say(`${n.id}. ${n.text}${n.answer ? '\n   answered: ' + n.answer : ''}${n.reply ? '\n   the reviewer keeps it open: ' + n.reply : ''}`);
@@ -508,6 +521,7 @@ function lacksOf(text) {
     some(3, /^\W*(?:Why|ليش|لماذا)[^:|]*:.*\p{L}{2}/iu) && some(3, /^\W*(?:How|كيف)[^:|]*:.*\p{L}{2}/iu),
     'the two lines: **Why it went wrong:** (ليش صار), **How it is solved:** (كيف انحل)',
   );
+  need(3, decisionsIn(parts[2].join('\n')), 'the heading ' + DECISION_FORM);
   need(3, changes(3), 'the change: `<file>:<line>`, and a block with + before each new line');
   need(
     3,
@@ -581,15 +595,13 @@ function plan(from, ticket) {
     gaps: gaps && [],
   });
   writePage('plan', text, path.dirname(from));
-  if (isBoth(text.split('\n')) && !fs.existsSync(folder + '/tech.md'))
-    say(`Both sides change: make the technical plan too, and give both links: ${me} tech`);
   say(
     gaps
       ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}`
       : `Kept: ${planFile}\nThe developer hears nothing of it yet, no question either: first ${READER}`,
   );
 }
-/** The technical plan: on it both sides agree before they build. It holds decisions, no story. */
+/** The technical plan: on it both sides agree before they build. */
 function tech(from) {
   if (!from) return say(textOf(lib.ROOT + '/tech.md'));
   const text = given(from),
@@ -631,7 +643,7 @@ function read(from) {
   say('Kept. Answer with one line.');
 }
 
-/** What the branch changed, in one call of git: its product files with their old and new lines, and those that need only a name. */
+/** What the branch changed: its product files with their lines, and those that need only a name. */
 function codeOfBranch() {
   const from = git(top, ['merge-base', 'origin/' + lib.intoOf(top), 'HEAD']).trim(),
     diff = (...how) => git(top, ['diff', '-M', ...how, from, 'HEAD']),
@@ -677,7 +689,7 @@ function withCode(part, { product, others }) {
 /** Does a line begin with this sign and say something? */
 const hasList = (part, sign) => new RegExp(`^[-*+ \\t]*${sign}.*\\p{L}{2}`, 'mu').test(part);
 
-/** The one gate at the end: the part "What was done" is whole, or all that is missing is named at once. */
+/** The one gate at the end: it names at once all that "What was done" lacks. */
 function done(from) {
   if (pr) return answerPage(from);
   const part = given(from),
@@ -702,6 +714,8 @@ function done(from) {
       .filter((it) => !ours.includes(it)),
     steps = rows.filter((c) => /^\d+$/.test(c[0]) && c.length === 4),
     code = codeOfBranch(),
+    decisions = decisionsIn(part),
+    choices = [...new Set(named('Choice').flatMap((l) => /([\w.-]+\.\w+):\d/.exec(l)?.[1] ?? []))],
     explainedFiles = part.split('\n').map((line) => fileOf(line, code.product)),
     /** What of a list the part does not hold, and the form it wants. */
     lacks = (list, holds, form) => [list.filter((it) => !holds(String(it))).join(', ')].filter(Boolean).map((these) => these + form);
@@ -724,6 +738,8 @@ function done(from) {
       (f) => explainedFiles.includes(f),
       ': the code from start to end, | <file> | what it did before | what it does now |',
     ),
+    ...(decisions ? [] : [`the decisions as they are in the code now: ${DECISION_FORM}, with <file>:<line> as the last cell`]),
+    ...lacks(choices, (f) => decisions?.some((row) => row.includes(f)), ': the decision that a reviewer named there, as a row'),
     ...(hasList(part, '✔') ? [] : ['the list "Closed": a line that begins with ✔ for each thing that the ticket asked and is done']),
     ...(hasList(part, '✘')
       ? []
@@ -744,9 +760,11 @@ function done(from) {
     );
   if (missing.length) fail('the hand-over is not complete. Missing:\n- ' + missing.join('\n- '));
   const [, title, rest] = /^(#.*\n)?([^]*)$/.exec(kept);
-  const time = timePart(top, isArabic(kept));
-  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${rest}`.trim(), path.dirname(from), gate.pictures ?? folder);
-  lib.writeJson(gateFile, { ...gate, done: true, plan: kept, at: Date.now() });
+  const time = timePart(top, isArabic(kept)),
+    planned = rest.replace(DECISIONS, ''); // the part above holds them all now
+  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${planned}`.trim(), path.dirname(from), gate.pictures ?? folder);
+  const back = planFor(top, [...code.product.keys()], { parts: null }).server; // in the order of the request
+  lib.writeJson(gateFile, { ...gate, done: true, plan: kept, at: Date.now(), walk: explainedFiles.filter((f) => back.includes(f)) });
   say('The hand-over is complete.');
   show();
   const tries = pages.map(
@@ -759,7 +777,20 @@ function done(from) {
 - for each main example one line, who did what, and a table: the place, before (what was wrong, in brackets), now
 ${tries.join('\n') || '- no link, and why'}
 - the steps of each account, three at most, each with what you should see; then what is left, a line each
-- its last line: Write push when you have tried it.`,
+- its last line: Tell me when you have tried it, then we walk through the code.`,
+  );
+}
+
+/** After the try, the developer sees each back-end file and why it is so, until they say push. */
+function walk(...seen) {
+  const gate = readJson(gateFile),
+    left = gate?.walk?.filter((f) => !seen.includes(f)) ?? [];
+  if (!gate?.done) fail('the hand-over comes first');
+  lib.writeJson(gateFile, { ...gate, walk: left, at: Date.now() });
+  say(
+    left.length
+      ? `Next: ${left[0]}. They wrote push? Then push`
+      : 'All back-end files are seen. Offer the pages, or ask for the word push.',
   );
 }
 
@@ -779,7 +810,7 @@ function answerPage(from) {
     ),
     table('Questions, and what is older or outside the ticket', 'Kind | Where | What | Result', review.outside),
     '## Comments of colleagues\n\n' + given(from),
-    table('What decides', 'Kind | What | Where | Who still gets past it', checksOf()),
+    table('What decides', 'Kind | What | Where | Who still gets past it', named('Check')),
   ];
   say(large.length ? 'Do not merge yet: note ' + large.join(', ') : 'Merge');
   say(`${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
@@ -787,7 +818,7 @@ function answerPage(from) {
 
 if (!pr && process.env.SANAD_THERE === undefined)
   process.on('exit', (code) => stamp(top, { tool: 'review', what: args[0] ?? '', from: began, to: Date.now(), code }));
-const commands = { plan, tech, read, brief, add, answer, accept, show, done },
+const commands = { plan, tech, read, brief, add, answer, accept, show, done, walk },
   [command, ...rest] = args;
 try {
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);

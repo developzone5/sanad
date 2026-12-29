@@ -55,7 +55,7 @@ function ssh(to, command, { input, job, answer, options = [], signal, show, unti
 }
 const answerOf = (said) => (said.includes(MARK) ? JSON.parse(said.split(MARK).at(-1).split('\n')[0]) : null);
 /** Shows at once what a job says there: why it waits, what a command prints, each answer of a prove. */
-function showing(kind) {
+function showing(kind, begins = () => {}) {
   let rest = '',
     begun = false;
   return (text) => {
@@ -66,7 +66,7 @@ function showing(kind) {
         answer = more && JSON.parse(more);
       rest = rest.slice(end);
       if (kind !== 'check' && (begun || kind === 'run')) process.stdout.write(before);
-      if (answer?.began) begun = true;
+      if (answer?.began) begins((begun = true));
       if (answer?.wait) console.log(`${kind}: waits on the second PC: ${answer.wait}.`);
     }
     if (kind !== 'run' || rest.includes(MARK[0])) return;
@@ -179,14 +179,27 @@ export async function elsewhere(kind, args, more = {}) {
     const names = tryGit(top, ['grep', '-hoE', lib.READS, '--', ':(icase)*test*', ':(icase)*spec*', ':(icase)*fixture*']).match(/\w+$/gm);
     const base = { ...lib.baseOf(top), into: lib.intoOf(top) },
       inState = (name) => path.join(lib.stateDir(top), name),
-      kept = ['commands.json', ...[lib.lastPassed(top, base.sha), lib.treeOf(top)].map((tree) => `check-${tree}.json`)].filter((name) =>
+      kept = ['commands.json', ...[lib.lastChecked(top, base.sha), lib.treeOf(top)].map((tree) => `check-${tree}.json`)].filter((name) =>
         fs.existsSync(inState(name)),
       );
+    const commit = git(top, ['rev-parse', 'HEAD']).trim();
+    let watch,
+      moved = false;
+    /** A check that still waits takes a newer commit when one comes. */
+    const follow = (end) => {
+      more.until?.(end);
+      if (kind !== 'check' || args.length) return; // `--only` is about one commit
+      watch = setInterval(() => {
+        if (tryGit(top, ['rev-parse', 'HEAD']).trim() === commit || lib.dirty(top).length) return;
+        moved = true;
+        end();
+      }, 2000);
+    };
     if (kind === 'run' && !more.beside)
       console.log('run: on the second PC, with the last commit. It ends there when this command ends here.');
     const said = await ssh(to, `node "${to.tool}" there`, {
-      show: showing(kind),
-      until: more.until,
+      show: showing(kind, () => clearInterval(watch)),
+      until: follow,
       options: (more.ports ?? []).flatMap(([, p]) => ['-L', `127.0.0.1:${p}:127.0.0.1:${p}`]),
       answer: (known) => bundleOf(top, known),
       job: {
@@ -194,7 +207,7 @@ export async function elsewhere(kind, args, more = {}) {
         less,
         kind,
         base,
-        commit: git(top, ['rev-parse', 'HEAD']).trim(),
+        commit,
         eol: tryGit(top, ['config', 'core.autocrlf']) || 'false',
         home: to.home,
         owner: top,
@@ -203,7 +216,11 @@ export async function elsewhere(kind, args, more = {}) {
         names: kind === 'run' ? [] : names?.filter((name) => process.env[name]), // the settings that tests read and that are set here, never a value
         kept: Object.fromEntries(kept.map((name) => [name, readJson(inState(name))])),
       },
-    });
+    }).finally(() => clearInterval(watch));
+    if (moved) {
+      console.log('check: a newer commit came while it waited. It takes that one now.');
+      return await elsewhere(kind, args, more);
+    }
     const answer = answerOf(said);
     more.said = said;
     if (answer?.here) throw new Error(answer.here);
@@ -442,7 +459,7 @@ async function appIsUp(commit) {
 const PYTHON = /^(?:python3?|py|uv|poetry|uvicorn|gunicorn|celery|flask|alembic|pytest) |^\S*\.venv\b/,
   NODE = /^(?:node|npm|npx|pnpm|yarn|bun) /,
   LITERAL = /`(?:\\[^]|[^`\\])*`|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g;
-/** What a command or a start file needs, from its own words. What stands behind docker runs in a container. */
+/** What a command or a start file needs, from its own words. */
 export function needsOf(command, start = '', folder = '') {
   // The name of a service, and what it builds and runs, say nothing about this PC.
   const inside = (call) => call.replace(/^service\([^,)]*/, '').replace(/\b(?:build|run):\s*(["'`])[^]*?\1/g, ''),

@@ -15,6 +15,7 @@ import {
   keepData,
   killTree,
   noLink,
+  onlyRemarks,
   q,
   readJson,
   sleep,
@@ -55,7 +56,7 @@ async function answers(what, still = () => true) {
   throw new Error('no answer from ' + what);
 }
 
-/** Puts files into a container: { path there: text }. Docker gets them from us: it may not be able to read our folders. */
+/** Puts files into a container: { path there: text }. */
 async function copyInto(id, copy) {
   const from = fs.mkdtempSync(path.join(os.tmpdir(), 'sanad-copy-')),
     names = Object.keys(copy).map((name) => name.replace(/^\/+/, ''));
@@ -68,7 +69,7 @@ async function copyInto(id, copy) {
   return done;
 }
 
-/** By the image: the command that reads data and stops at the first fault, and what makes all of it one step or none. */
+/** By the image: the command that reads data, and what makes all of it one step or none. */
 const MYSQL = ['SET autocommit=0;\n', '\nCOMMIT;\n']; // also what comes after a statement that saves by itself, such as TRUNCATE, is one step
 const CLIENTS = [
   [
@@ -87,7 +88,7 @@ const CLIENTS = [
     ['SET XACT_ABORT ON;\nBEGIN TRANSACTION;\nGO\n', '\nGO\nCOMMIT;\nGO\n'],
   ],
 ];
-/** What a file of data could use to leave its database: commands of the client, SQL that opens another server. */
+/** What a file of data could use to leave its database. */
 const LEAVES =
   /\\(?:!|\.[ \t]+\S|(?:c|connect|cd|e|edit|ef|ev|i|ir|include|include_relative|o|out|g|gx|gexec|copy|s|w|write|setenv|lo_import|lo_export)(?=[\s\\|(]|$))|^\s*(?:source|system|connect)\s|^\s*(?::(?:connect|r|setvar)\b|:?!!)|\b(?:dblink\w*|\w+_fdw|openrowset|opendatasource|sp_addlinkedserver|xp_cmdshell)\b|\bprogram\s+'|\bcreate\s+(?:server|subscription)\b|\bengine\s*=\s*federated\b/im;
 
@@ -95,7 +96,7 @@ const LEAVES =
 const RUNS = /\\[a-z]\w*[^\n`]*`[^\n`]*`?/i;
 /** Is this service the database of the tests? Their settings name its port. */
 const ofTests = (app, { ports }) => ports.some((p) => Object.values(app.tests).some((value) => new RegExp(`\\b${p}\\b`).test(value)));
-/** The service that data goes into: the named one, else the only one that can. And the names of all that can. */
+/** The service that data goes into, and the names of all that can take it. */
 function goesInto(app, service) {
   const all = Object.entries(app.services),
     can = all.filter(([, it]) => it.client && !ofTests(app, it));
@@ -136,7 +137,7 @@ function dataKept() {
     end = all.findIndex((it) => !it.always);
   return end < 0 ? { first: all, rest: [] } : { first: all.slice(0, end), rest: all.slice(end) };
 }
-/** Puts back that data, `first` or `rest`, into all services or one. What no longer fits gives a line and stops nothing. */
+/** Puts back that data, `first` or `rest`, into all services or one. */
 function fillAgain(which, only) {
   for (const it of dataKept()[which]) {
     const [key, to] = goesInto(app, it.service).to;
@@ -149,7 +150,7 @@ function fillAgain(which, only) {
 const MEMORY = /--tmpfs[ =](\/[^\s:]+)\S*/;
 /** The files that say how a database looks and what stands in it at first. */
 const SHAPES = /migrat|seed|schema|fixture|initiali[sz]|demo|\.(?:sql|prisma)$/i;
-/** The volume with the ready copy of a database. Its name changes with the start file, the kept data and these files. */
+/** The volume with the ready copy of a database. Its name changes with what goes in. */
 function readyOf(name) {
   const lines = git(top, ['ls-files', '-s']).split('\n'),
     shapes = lines.filter((line) => SHAPES.test(line) && !TESTS.test(line)),
@@ -266,18 +267,12 @@ async function program(name, how) {
 
 /** Code that only tests run. No data: a start file may use that. */
 const TESTS = /(?:[._-](?:test|spec)|(?:^|\/)(?:test_[^/]*|(?:__tests__|[^/]+\.\w*Tests?)\/.*))\.(?:[cm]?[jt]sx?|cs|py|go|rb)$/;
-/** Did this file change only in empty lines and in comments that begin with two slashes? Then what runs is the same. */
-function isRemark(f, commit) {
-  if (!/\.(?:cs|[cm]?[jt]sx?|go|java|kt|php|dart|swift)$/.test(f)) return false;
-  const [, ...hunks] = git(top, ['diff', '-U0', '--no-ext-diff', '--no-textconv', app.commit, commit, '--', f]).split(/^@@.*$/m),
-    lines = hunks.join('').split('\n');
-  return hunks.length > 0 && lines.every((line) => /^(?:[+-]\s*(?:\/\/.*)?)?$/.test(line));
-}
 /** Starts again on this commit what it changed, and what does not run. */
 async function follow(commit) {
-  const files = git(top, ['diff', '--no-renames', '--name-only', app.commit, commit])
-    .split('\n')
-    .filter((f) => !TESTS.test(f) && !isRemark(f, commit));
+  const same = onlyRemarks(top, app.commit, commit),
+    files = git(top, ['diff', '--no-renames', '--name-only', app.commit, commit])
+      .split('\n')
+      .filter((f) => !TESTS.test(f) && !same.has(f));
   app.failed = '';
   for (const it of parts) {
     if (it.runs() && !files.some((f) => it.files?.test(f))) continue;

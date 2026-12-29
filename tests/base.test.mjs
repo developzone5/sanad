@@ -1,4 +1,4 @@
-// One commit holds all files. On a base that the branch never took in it takes back the work of others: refused, and nothing honest is.
+// No commit takes back the work of others.
 import { describe, it as test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

@@ -113,7 +113,7 @@ export function writeJson(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
 }
-/** What app.mjs says about the app of this folder: its commit, its failure, its addresses, the settings for the tests. */
+/** What app.mjs says about the app of this folder. */
 export const appFile = (cwd) => path.join(stateDir(cwd), `app-${path.basename(topOf(cwd))}.json`);
 export const running = (file) => {
   const app = readJson(file);
@@ -147,7 +147,7 @@ export function keepForLater(cwd, it, always) {
     );
   keepData(dataFile(cwd, 'project'), it);
 }
-/** The data that comes back when the app starts: what every task needs, with the mark `always`, then that of this branch, which wins. */
+/** The data that comes back when the app starts: what every task needs (`always`), then that of this branch, which wins. */
 export function allData(cwd) {
   const [project, branch] = bothLists(cwd);
   return [...project.map((it) => branch.find(isSame(it)) ?? { ...it, always: true }), ...branch.filter((it) => !project.some(isSame(it)))];
@@ -166,10 +166,26 @@ export function hasSecondPc(cwd) {
   return !isOff && !!tryGit(cwd, ['config', '--get-all', 'sanad.remoteHost']);
 }
 export const checkFile = (cwd, tree) => path.join(stateDir(cwd), `check-${tree}.json`);
-/** The newest code of this branch that passed its check: its tree, or ''. */
-export function lastPassed(cwd, base) {
-  const trees = git(cwd, ['log', '--first-parent', '--format=%T', base + '..HEAD']).split('\n');
-  return trees.find((tree) => readJson(checkFile(cwd, tree))?.ok) ?? '';
+/** The newest code of this branch that passed its check, or where only named test files (`red`) failed. */
+export function lastChecked(cwd, base) {
+  const trees = git(cwd, ['log', '--first-parent', '--format=%T', base + '..HEAD']).split('\n'),
+    isSeen = (check) => check?.ok || check?.red?.length;
+  return trees.find((tree) => isSeen(readJson(checkFile(cwd, tree)))) ?? '';
+}
+/** What differs, for each file that is still there: its name, and its changed lines with their sign. */
+export function diffOf(cwd, ...commits) {
+  const how = ['-U0', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
+  return git(cwd, ['-c', 'core.quotePath=false', 'diff', ...how, ...commits])
+    .split(/^diff --git /m)
+    .map((part) => {
+      const [head, ...hunks] = part.split(/^@@.*\n/m);
+      return { file: /^\+\+\+ b\/(.*?)\t?$/m.exec(head)?.[1] ?? '', lines: hunks.join('').split('\n').filter(Boolean) };
+    });
+}
+/** The files that changed only in empty lines and in `//` comments. */
+export function onlyRemarks(cwd, ...commits) {
+  const same = diffOf(cwd, ...commits).filter(({ lines }) => lines.length && lines.every((line) => /^[+-]\s*(?:\/\/.*)?$/.test(line)));
+  return new Set(same.map(({ file }) => file).filter((f) => /\.(?:cs|[cm]?[jt]sx?|go|java|kt|php|dart|swift)$/.test(f)));
 }
 export const acceptFile = (cwd, tree) => path.join(stateDir(cwd), `accept-${tree}.json`);
 export const reviewFile = (cwd) => path.join(stateDir(cwd), `review-${(branchOf(cwd) || 'no-branch').replace(/[^\w.-]/g, '_')}.json`);
@@ -622,7 +638,7 @@ export const isSmall = (note) => /^Small/i.test(note.text);
 /** Blockers and Bugs of the second read that a later change fixed. */
 const lateFixes = (review, tree) =>
   review.reads.at(-1)?.tree === tree ? [] : review.notes.filter((n) => n.late && !isSmall(n) && n.answer === 'fixed');
-/** Nobody reads a change after the second read, so the push question names its files and the notes it fixed. */
+/** What changed after the second read: the push question names it. */
 export function unreadChange(cwd) {
   const tree = treeOf(cwd),
     review = readJson(reviewFile(cwd)),
