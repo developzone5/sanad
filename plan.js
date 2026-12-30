@@ -12,12 +12,13 @@
 
   // The stops of the request. The one with the fault holds the steps of the solution.
   const stops = all('.metro button'), shown = all('.stop'), steps = all('.step'), names = all('.steps button');
-  const stop = (i) => { press(stops, stops[i]); only(shown, shown[i]); one('.at .wait').hidden = true; };
+  const stop = (i) => { press(stops, stops[i]); only(shown, shown[i]); };
   const step = (n) => { press(names, names.find((b) => b.dataset.step === n)); only(steps, steps.find((it) => it.dataset.step === n)); };
   only(shown);
   if (names.length) step(names[0].dataset.step);
   stops.forEach((b, i) => b.addEventListener('click', () => { if (b.matches('.fault')) b.classList.add('seen'); stop(i); }));
   const toFault = () => stops.find((b) => b.matches('.fault'))?.click();
+  toFault();
 
   document.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -29,6 +30,9 @@
       const gloss = document.createElement('p');
       gloss.className = 'gloss'; gloss.dataset.of = b.textContent; gloss.textContent = b.dataset.means;
       one('code', row).after(gloss);
+    } else if (b.matches('.take')) {
+      const say = b.textContent;
+      navigator.clipboard.writeText(b.dataset.take).then(() => { b.textContent = b.dataset.taken; setTimeout(() => { b.textContent = say; }, 1600); }, () => {});
     } else if (b.matches('.final')) {
       const say = b.textContent;
       b.closest('.step').classList.toggle('clean');
@@ -46,12 +50,18 @@
   const asks = all('.q'), given = asks.map(() => ''), reply = one('.send pre'), go = one('.go'), copy = go.textContent;
   const write = () => {
     const left = given.filter((it) => !it).length;
-    reply.textContent = (left ? '' : 'go\n') + asks.map((q, i) => `Q${q.dataset.id}: ${given[i] || '...'}`).join('\n');
+    reply.textContent = (left ? '' : 'go\n') + [...asks.map((q, i) => `Q${q.dataset.id}: ${given[i] || '...'}`), ...all('.add[aria-pressed=true]').map((b) => `Also: ${b.dataset.reply}`)].join('\n');
     go.disabled = left > 0;
     go.textContent = left ? `${go.dataset.left}: ${left}` : copy;
   };
   asks.forEach((q, i) => { const own = all('.choice button', q); own.forEach((b) => b.addEventListener('click', () => { press(own, b); given[i] = b.dataset.reply; write(); })); });
-  if (asks.length) write();
+  all('.add').forEach((b) => b.addEventListener('click', () => {
+    const say = b.textContent;
+    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true');
+    b.textContent = b.dataset.other; b.dataset.other = say;
+    write();
+  }));
+  write();
   go.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(reply.textContent.trim()); go.textContent = go.dataset.copied; }
     catch { getSelection().selectAllChildren(reply); go.textContent = go.dataset.marked; }
