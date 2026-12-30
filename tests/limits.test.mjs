@@ -8,7 +8,7 @@ import { root, run, sh, temp } from './help.mjs';
 const read = (...file) => fs.readFileSync(path.join(root, ...file), 'utf8'), page = read('SANAD.md');
 const size = (...folders) => folders.flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => read(d, f).length)).reduce((a, b) => a + b, 0);
 
-// The owner raised the numbers last on 2026-12-29.
+// The owner raised the numbers last on 2026-12-30.
 test('a session loads the page in parts under 10,000 characters, with the real folder and the language of the developer in it', async () => {
   // Claude Code cuts a hook's output at 10,000 characters, each one on its own: so the page comes whole.
   const parts = JSON.parse(read('hooks', 'hooks.json')).hooks.SessionStart.flatMap((s) => s.hooks).map((h) => h.args.slice(1));
@@ -41,7 +41,7 @@ test("no needless wait, no program of the developer's PC is touched, and a rule 
   for (const f of ['reviewer-one', 'reviewer-two']) assert.match(read('agents', f + '.md'), /condition under which it is false[^]*or approved in the plan is approved/);
   assert.match(read('agents', 'reviewer-one.md'), /where it is written[^]*strict in tests[^]*`Read \| <file>/);
   assert.match(read('agents', 'reviewer-two.md'), /list before you judge[^]*known standard[^]*one by one[^]*nobody wrote[^]*Who writes each value[^]*`Check \| <what is decided>/);
-  assert.match(page, /where it is written[^]*who writes it, and in which other way[^]*proves what its name says[^]*a claim, not an approval/);
+  assert.match(page, /where it is written[^]*who writes it, and in which case[^]*proves what its name says[^]*a claim, not an approval/);
   for (const text of [page, read('agents', 'reviewer-one.md'), read('agents', 'reviewer-two.md')]) assert.match(text, /which line of our code that exists now turns it red when it is changed\? None: [^\n]*goes out\. A test that something deleted stays deleted has none\./);
   assert.match(read('agents', 'reviewer-one.md'), /work repeated for every row/);
   assert.match(read('agents', 'reviewer-one.md'), /second and last read[^]*`Closed <number>`[^]*all tests of the branch as one set/);
@@ -65,14 +65,15 @@ test("the page says how the project's own tests and quick checks are found, once
 test('each helper has its model and its effort, and the one that runs the app cannot edit a file', () => {
   const head = (f) => /^---\r?\n([^]*?)\r?\n---/.exec(read('agents', f + '.md'))[1];
   for (const f of ['reviewer-one', 'reviewer-two']) assert.match(head(f), /^model: opus$[^]*^effort: high$/m, f);
-  assert.match(head('reader'), /^model: sonnet$[^]*^effort: low$/m); assert.match(head('runner'), /^model: sonnet$[^]*^effort: medium$[^]*^disallowedTools: .*\bEdit\b/m);
+  assert.match(head('judge'), /^model: opus$[^]*^effort: medium$[^]*^tools: Read, Grep, Glob, Bash$/m); assert.match(head('reader'), /^model: sonnet$[^]*^effort: low$/m); assert.match(head('runner'), /^model: sonnet$[^]*^effort: medium$[^]*^disallowedTools: .*\bEdit\b/m);
 });
 test('the page: two sizes, the plan page with its parts in order, prove before the last check, and when the app stops', () => {
   assert.match(page, /\*\*Small\*\*[^\n]*\*\*Normal\*\*/);
-  const parts = ['**2. Plan', '1.` The problem**', '2.` The way of the request in the code**', '3.` The solution**', '4.` Your decision**', '5.` Apply it yourself**', '6.` What to remember**', '7.` What Sanad checks**', '**A split.**', '**3. Build.**'].map((part) => page.indexOf(part));
+  const parts = ['**2. Plan', 'run `review ticket <file>`', 'Open every picture, file and link', 'Then `review plan` without a file', '**Each line of the ticket**', '**What the ticket does not say, and we must cover**', '**The technical decision**', '`sanad:judge` holds it', '**A split**', '**3. Build.**'].map((part) => page.indexOf(part));
   assert.ok(parts.every((at, i) => at > (parts[i - 1] ?? 0)), String(parts));
-  assert.match(page, /copied, never invented or simplified/); assert.match(page, /words of the whole page[^\n]*everyday words[^\n]*in brackets where it comes first[^\n]*what somebody sees[^]*can be read alone[^]*wait for their go, in a Small task[^\n]*No code and no test is written before it/);
-  assert.match(page, /at most 15 words[^]*`✘` and the cause[^]*why it is there, whether it is wrong[^]*never in part 7[^]*search all its documents; two that disagree are both named[^]*the lock comes before the door/);
+  assert.match(page, /copied, never invented/); assert.match(page, /cannot be opened\? Ask the developer for it now, before the plan[^]*Two looks before a question[^]*never "a ticket of its own"[^]*who writes it, and in which case, also a job[^]*Who shows or counts it, for every role\?[^]*wait for their go, in a Small task[^\n]*No code and no test is written before it/);
+  const form = read('plan.md'); assert.match(form, /Whole sentences with the name of the person[^]*What somebody sees, not `null`[^]*Never guess[^]*stands in the fourth cell/); assert.match(form, /down to the column: who writes it[^]*What the ticket says is built, and never asked/);
+  assert.match(page, /what it was, where it is written and why it is there[^]*the lock comes before the door[^]*`Against`[^]*tell them at once/);
   assert.match(page, /At the start of each of the six steps[^\n]*what is left, and whether you need anything/); assert.match(page, /in two calls: `git add <file> <file>`, then `git commit`/);
   assert.match(page, /\*\*Then your turn ends\.\*\*[^]*then we walk through the code\.[^]*the walk is over: push[^]*only after their word/);
   assert.match(page, /no local address, test account or password[^]*The plan stays as it was written\. One new part goes above it/); assert.match(read('agents', 'runner.md'), /the answer as it came/);
@@ -87,12 +88,12 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs[^]*take nothing out[^]*<remote> app fill \[<service>\] <file>`, never by a restart/);
   assert.match(runner, /signin\.mjs[^]*see it before the plan[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 378,000 characters, as Prettier formats them at 140 columns, and the tests under 246,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 378_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 246_000, String(size('tests')));
+test('scripts and hook together stay under 440,000 characters, as Prettier formats them at 140 columns, and the tests under 257,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 440_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 257_000, String(size('tests')));
 });
 test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
-  assert.match(page, /\| Part 1 \|[^]*hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);
+  assert.match(read('plan.md'), /\| Part 1 \|/); assert.match(page, /hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);
 });
 test('one hook process per shell command, none per edit, none at the end', () => {
   const { hooks } = JSON.parse(read('hooks', 'hooks.json'));

@@ -1,12 +1,13 @@
 // html.mjs: makes one page of a Markdown text. It escapes all it shows and loads nothing: the pictures stand inside the page.
-// A page with numbered parts, a plan, shows the first six and folds the others. Its signs give the colors, and the page shows words in
-// their place. Code has its explanation beside each line, and a block named `change` shows one file from git.
+// A text with numbered parts is a plan: form.mjs reads it and draw.mjs draws it. A block named `change` shows one file from git.
 import fs from 'node:fs';
 import path from 'node:path';
+import { drawPlan, drawReview } from './draw.mjs';
+import { readPlan } from './form.mjs';
 import { ROOT, textOf } from './lib.mjs';
 
-const headOf = (isTech) =>
-  `<meta charset="utf-8">\n<style>\n${(textOf(ROOT + '/page.css') + (isTech ? textOf(ROOT + '/tech.css') : '')).replace(/{font:(\w+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
+const headOf = (more) =>
+  `<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<style>\n${(textOf(ROOT + '/page.css') + textOf(`${ROOT}/${more}`)).replace(/{font:(\w+)}/g, (_, name) => fs.readFileSync(`${ROOT}/font/${name}.woff2`, 'base64'))}</style>`;
 const LIST = /^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)$/;
 const INLINE = /`([^`]+)`|!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)|\*\*(.+?)\*\*|\[([^\]]+)\]\((https?:\/\/[^\s()]+)\)|[^`!*[]+|./g;
 /** The path of a file: its folder and its name, maybe with a line. */
@@ -17,48 +18,35 @@ const ARABIC = /(?<=\()[^()A-Za-z]*\p{scx=Arabic}[^()A-Za-z]*(?=\))|\p{scx=Arabi
 const LATIN =
   /(?:(?<=^|[\s(«"'])[.@#$~/\\-]+)?(?:\d[\d.,]*)?[A-Za-z](?:[^\p{scx=Arabic}()]|\([^\p{scx=Arabic}()]*\))*|(?<![\d.,])[+−-]?\d+(?:[-–+/]\d+)+%?|(?<![\d.,])[+−-]\d[\d.,]*%?|\d[\d.,]*%/gu;
 
-/** The words for the signs of a plan, by part. The row of the side says which language it is in. */
+/** The words for the signs of "What was done": [English, Arabic]. */
 const SAYS = {
-  side: {
-    0: { '✔': 'Closed', '✘': 'Left', was: 'Before', now: 'Now' }, // in "What was done"
-    1: { '✘': 'The cause:' },
-    4: { '★': 'My advice:', '✔': 'If yes:', '✘': 'If no:', '§': 'Where it is said:' },
-    5: { '✔': 'You should see:' },
-    sides: { front: 'Front-end', back: 'Back-end' },
-    skip: 'You can skip this.',
-    passed: 'Passed:',
-  },
-  الجهة: {
-    0: { '✔': 'ما أُغلق', '✘': 'ما بقي', was: 'قبل', now: 'الآن' },
-    1: { '✘': 'السبب:' },
-    4: { '★': 'رأيي:', '✔': 'إذا نعم:', '✘': 'إذا لا:', '§': 'أين ذُكر:' },
-    5: { '✔': 'المفروض تشوف:' },
-    sides: { front: 'فرونت اند', back: 'باك اند' },
-    skip: 'تقدر تتخطاها.',
-    passed: 'نجحت:',
-  },
+  '✔': ['Closed', 'ما أُغلق'],
+  '✘': ['Left', 'ما بقي'],
+  was: ['Before', 'قبل'],
+  now: ['Now', 'الآن'],
+  front: ['Front-end', 'فرونت اند'],
+  back: ['Back-end', 'باك اند'],
+  skip: ['You can skip this.', 'تقدر تتخطاها.'],
+  passed: ['Passed:', 'نجحت:'],
 };
-/** The row of the task that says which side changes, and how a text names each side. */
-const SIDE_ROW = /^\s*\|[\s*]*(?:Side|الجهة)[\s*:]*\|/i;
+/** How a text names each side. */
 const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
 /** `front-end: the page. back-end: the rule`: a piece for each, [its names, what is said]. */
 const NEXT_SIDE = /(?<=:.*[.;؛،·]\s*)(?=(?:و\s?|and )?(?:the )?(?:(?:front|back)[- ]?end|(?:ال)?(?:فرونت|باك)[- ]?اند)\s*:)/i;
-const sidesIn = (line) => (cellsOf(line)[1] ?? '').split(NEXT_SIDE).map((piece) => /^([^:]*):?\s*(.*)$/.exec(piece).slice(1));
-/** The class of a line that begins with a sign. */
-const KIND = { '✔': 'yes', '✘': 'no', '★': 'best', '§': 'said' };
-const GOOD = { '✔': 'good', '✘': 'bad', '+': 'good', '-': 'bad' };
-const SIGN = /^[\s*_]*([✘★✔§])\uFE0F?[\s*_:]*(.*)$/u;
+const sidesIn = (text) => text.split(NEXT_SIDE).map((piece) => /^([^:]*):?\s*(.*)$/.exec(piece).slice(1));
+const GOOD = { '✔': 'good', '✘': 'bad' };
+const SIGN = /^[\s*_]*([✘✔])\uFE0F?[\s*_:]*(.*)$/u;
 /** The line of a task without a ticket. */
 const NO_LINK = /^(\W*)(?:No link|بلا رابط):/i;
 /** A line that is only a link or an address. */
 const ONLY_LINK = /^\s*(?:\[[^\]]+\]\([^\s()]+\)|https?:\/\/\S+)[\s.]*$/;
 
-const esc = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const esc = (text) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 /**
  * The words that go the other way than their line stand alone, so they turn nothing around them. `right`: the line goes from right to left.
  * Its Latin words stand alone then, never its Arabic ones: between a Latin word and a number they would let both change places.
  */
-function words(text, right = false) {
+export function words(text, right = false) {
   if (!right) return esc(text).replace(ARABIC, '<bdi>$&</bdi>');
   let html = '',
     at = 0;
@@ -71,12 +59,14 @@ function words(text, right = false) {
 }
 const TOKEN =
   /("[^"]*"|'[^']*'|`[^`]*`)|(?<!\w)(\d[\w.]*)|\b(async|await|case|class|const|def|else|export|false|for|foreach|from|function|if|import|in|is|let|new|not|null|or|and|private|public|return|SELECT|FROM|WHERE|static|string|int|this|throw|true|try|using|var|void|where|while)\b|([\w$]+)(?=(?:<[\w, ]+>)?\()|([([{])|([)\]}])|[\w$]+|\s+|[^]/g;
-/** Lines of code in colors, one for each pair of brackets. */
-function colored(lines) {
+/** Lines of code in colors, one for each pair of brackets. A name in `means` explains itself when it is pressed. */
+export function colored(lines, means = new Map()) {
   let deep = 0;
   return lines.map((line) =>
     line.replace(TOKEN, (all, text, number, word, call, open, close) => {
       if (close) deep = Math.max(0, deep - 1);
+      if (means.has(all))
+        return `<button type="button" class="word" data-means="${esc(means.get(all).replace(/[*`]/g, ''))}">${words(all)}</button>`;
       const kind = text ? 't' : number ? 'n' : word ? 'k' : call ? 'c' : open || close ? 'b' + (deep % 3) : '';
       if (open) deep++;
       return kind ? `<i class="${kind}">${words(all)}</i>` : words(all);
@@ -90,7 +80,7 @@ function wayOf(text) {
     more = count(/\p{scx=Arabic}+/gu) - count(/[a-z]+/gi);
   return more ? (more > 0 ? 'rtl' : 'ltr') : '';
 }
-function tag(name, text, inner) {
+export function tag(name, text, inner) {
   if (ONLY_LINK.test(text)) return `<${name}><bdi>${inner}</bdi></${name}>`; // it stands where the page begins, whatever its words are
   const way = wayOf(text);
   return `<${name}${way && ` dir="${way}"`}>${inner}</${name}>`;
@@ -113,7 +103,7 @@ export function explained(line, arabic) {
 /** The number of a part, from its heading: `## 3. The solution`. */
 const numberOf = (line) => Number(/^##?\s+\**(\d+)[.)]/.exec(line)?.[1] ?? 0);
 /** The parts of a text, each with its heading as the first line. */
-export function partsOf(lines) {
+function partsOf(lines) {
   const parts = [[]];
   let inCode = false;
   for (const line of lines) {
@@ -123,13 +113,8 @@ export function partsOf(lines) {
   }
   return parts.filter((part) => part.length);
 }
-/** Lines of code without the space that all of them begin with. */
-const flush = (code) => {
-  const space = Math.min(...code.filter((line) => line.trim()).map((line) => line.search(/\S/)));
-  return code.map((line) => line.slice(space));
-};
 /** The lines of the numbered part, with the smaller headings in it. */
-export function partOf(lines, number) {
+function partOf(lines, number) {
   const parts = partsOf(lines),
     from = parts.findIndex(([line]) => numberOf(line) === number),
     after = parts.findIndex(([line], i) => i > from && /^##?\s/.test(line));
@@ -139,8 +124,8 @@ export function partOf(lines, number) {
 /** The cells of a table row. `\|` and a bar in code are no border. */
 export const cellsOf = (line) => (line.trim().match(/(?:\\.|`[^`]*`|[^|])+/g) ?? []).map((cell) => cell.trim());
 
-/** Gives the page. `isTech`: a technical plan. Picture paths start at one of the folders. */
-export function pageOf(markdown, isTech, ...folders) {
+/** Gives the page. `isTech`: a technical plan. Picture paths start at one of the folders. `ticket`: its lines, for a plan. `review`: what readReview gave. */
+export function pageOf(markdown, { isTech, folders = [], ticket, review } = {}) {
   function picture(name, file) {
     const from = folders.map((folder) => path.resolve(folder, file)).find((f) => fs.existsSync(f)),
       type = /\.(png|jpe?g|gif|webp)$/i.exec(file)?.[1];
@@ -161,24 +146,16 @@ export function pageOf(markdown, isTech, ...folders) {
       if (own) return `<code>${words(own)}</code><br><small dir="ltr">${words(folder)}</small>`;
       return code ? `<code>${words(code)}</code>` : words(all, right);
     });
-  const fields = (partOf(markdown.split(/\r?\n/), 1) ?? []).map((line) => cellsOf(line)[0]?.replace(/[*:]/g, '').trim().toLowerCase()),
-    says = SAYS[Object.keys(SAYS).find((side) => fields.includes(side))] ?? {}; // another language keeps its signs
-  /** A line in its tag, with the words of its sign first. */
-  function lined(name, text, part, more = '') {
-    const [, sign, rest] = SIGN.exec(text) ?? [],
-      label = says[part]?.[sign];
-    if (!label) return tag(name, text, inline(text) + more);
-    if (!part && name === 'li') return tag(name, rest, inline(rest) + more).replace('<li', `<li class="${KIND[sign]}"`); // its list has the label
-    const own = rest.split('**').length % 2 ? rest : rest.replace('**', ''), // the sign stood inside bold words
-      said = own.replace(/^(?:إذا|إن|If) [^:.]{2,12}:\s*/, ''),
-      all = label + ' ' + said;
-    return tag(name, all, `<strong>${label}</strong> ${inline(said, false, goesRight(all))}${more}`).replace(
-      /^<\w+/,
-      `$& class="${KIND[sign]}"`,
-    );
+  /** A line in its tag. In a list of what is closed or left, the list has the word of the sign. */
+  function lined(name, text) {
+    const [, sign, rest] = (name === 'li' && SIGN.exec(text)) || [];
+    return sign
+      ? tag(name, rest, inline(rest)).replace('<li', `<li class="${sign === '✔' ? 'yes' : 'no'}"`)
+      : tag(name, text, inline(text));
   }
   const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
+    says = (name) => SAYS[name][arabic ? 1 : 0],
     classed = (kind) => (kind ? ` class="${kind}"` : '');
   /** The words that the form fixes in English, in Arabic on an Arabic page. */
   function inArabic(lines) {
@@ -204,9 +181,7 @@ export function pageOf(markdown, isTech, ...folders) {
       cell = (text, also = '') => tag(name, text, inline(text, true) + also);
     if (isTech && name === 'td' && more.length === 3)
       return `<tr>${cell(first)}${more.map((it, i) => (i < 2 ? `<td>${tiles((i ? '' : '✔ ') + it).join('')}</td>` : cell(it))).join('')}</tr>`;
-    if (part === 1 && name === 'td')
-      return `<tr>${cell(first.replace(/^[✘✔]\uFE0F?\s*/u, ''))}${more.map((it) => `<td>${tiles(it).join('')}</td>`).join('')}</tr>`;
-    if (part < 7 || !/^E\d+$/.test(first)) return `<tr>${[first, ...more].map((it) => cell(it)).join('')}</tr>`;
+    if (part < 8 || !/^E\d+$/.test(first)) return `<tr>${[first, ...more].map((it) => cell(it)).join('')}</tr>`;
     const [sign, text] = seen.get(first) ?? [],
       last = more.pop() ?? '';
     return `<tr class="try ${GOOD[sign] ?? ''}"><td>${first}</td>${more.map((it) => cell(it)).join('')}${cell(last, text ? tag('small', text, inline(text)) : '')}</tr>`;
@@ -218,12 +193,11 @@ export function pageOf(markdown, isTech, ...folders) {
       const end = lines.findIndex((line) => !fits(line));
       return lines.splice(0, end < 0 ? lines.length : end);
     };
-    let html = '',
-      place = '';
+    let html = '';
     while (lines.length) {
       const line = lines.shift(),
         [, marks, title] = /^(#{1,6})\s+(.*)$/.exec(line) ?? [],
-        [, space, number, text] = LIST.exec((part ? part === 4 : /^[✔✘]/u.test(line)) && /^[★✔✘§]/u.test(line) ? '- ' + line : line) ?? [];
+        [, space, number, text] = LIST.exec(/^[✔✘]/u.test(line) ? '- ' + line : line) ?? [];
       const side = isTech && marks === '##' && Object.keys(SIDES).find((it) => SIDES[it].test(title));
       if (side) html += `<h2><span class="side ${side}">${words(title, goesRight(title))}</span></h2>`;
       else if (marks) html += tag('h' + marks.length, title, inline(title));
@@ -231,14 +205,12 @@ export function pageOf(markdown, isTech, ...folders) {
         const code = take((l) => !/^\s*```/.test(l));
         lines.shift();
         if (/\bchange\s*$/.test(line)) html += changed(code);
-        else
-          html += [2, 3, 5].includes(part)
-            ? `<div class="lines">${place}${withWhy(flush(code), part)}</div>`
-            : `<pre dir="ltr">${words(code.join('\n'))}</pre>`;
-        place = '';
-      } else if (line.includes('|') && /^[\s:|]*-[\s:|-]*$/.test(lines[0])) {
-        const [, ...rows] = take((l) => l.includes('|')),
-          head = cellsOf(line).some(Boolean) ? row(line, 'th', part) : '';
+        else html += `<pre dir="ltr">${words(code.join('\n'))}</pre>`;
+      } else if ((line.includes('|') && /^[\s:|]*-[\s:|-]*$/.test(lines[0])) || /^\s*\|.*\|\s*$/.test(line)) {
+        const hasHead = /^[\s:|]*-[\s:|-]*$/.test(lines[0] ?? ''),
+          rows = take((l) => l.includes('|')).slice(hasHead ? 1 : 0),
+          head = hasHead && cellsOf(line).some(Boolean) ? row(line, 'th', part) : '';
+        if (!hasHead) rows.unshift(line);
         if (rows.length) html += `<table>${head}${rows.map((l) => row(l, 'td', part)).join('')}</table>`;
       } else if (text) {
         const below = blocks(
@@ -246,34 +218,14 @@ export function pageOf(markdown, isTech, ...folders) {
             part,
             true,
           ),
-          [, bad, name, more] = ([2, 5].includes(part) && /^(?:(✘)\uFE0F?\s*)?\*\*(.+?)\*\*\s*(.*)$/u.exec(text)) || [],
-          item = name
-            ? `<li${classed(GOOD[bad])}>${tag('h3', name, inline(name))}${tag('p', more, inline(more))}${below}</li>`
-            : lined('li', text, part, below),
+          item = lined('li', text).replace(/<\/li>$/, () => below + '</li>'),
           kind = part || inside ? '' : /^<li class="(yes|no)"/.exec(item)?.[1], // what is closed and what is left: a list of its own, with its name
-          list = `<ul class="${kind}"><strong>${says[0]?.[kind === 'yes' ? '✔' : '✘']}</strong>`;
+          list = `<ul class="${kind}"><strong>${kind && says(kind === 'yes' ? '✔' : '✘')}</strong>`;
         if (kind && html.endsWith('</ul>') && html.lastIndexOf('<ul') === html.lastIndexOf(list)) html = html.slice(0, -5) + item + '</ul>';
         else html += number ? `<ol start="${number}">${item}</ol>` : `${kind ? list : '<ul>'}${item}</ul>`;
-      } else if (/^\s*`.*:\d+(?:-\d+)?`\s*$/.test(line))
-        place = `<header dir="ltr">${inline(line.trim(), true)}</header>`; // of the code below it
-      else if (/[^\s-]/.test(line)) {
-        const lead = part === 1 && !NO_LINK.test(line) && !SIGN.test(line); // the problem in plain words
-        html += lined('p', line, part).replace(/^<p/, lead ? '<p class="lead"' : '$&');
-      }
+      } else if (/[^\s-]/.test(line)) html += lined('p', line);
     }
     return html.replace(/<\/(ol|ul)><\1( start="\d+")?>/g, ''); // each item made a list of its own
-  }
-  /** Lines of code, and beside each what it does. */
-  function withWhy(code, part) {
-    const signs = code.map((line) => (part !== 2 && /^[+-](?![+-])/.exec(line)?.[0]) || '');
-    const told = flush(code.map((line, i) => (signs[i] ? ' ' + line.slice(1) : line))).map((line) => explained(line, arabic)),
-      shown = colored(told.map((it) => it.code));
-    return told
-      .map(
-        ({ why }, i) =>
-          `<div${classed(GOOD[signs[i]] ?? (/^(?:The fault|الخطأ):/i.test(why) && 'bad'))}>${tag('span', why, inline(why))}<code dir="ltr">${shown[i] || ' '}</code></div>`,
-      )
-      .join('');
   }
   /** The part of a line that its other side does not have, marked. */
   function marked(line, other) {
@@ -291,11 +243,7 @@ export function pageOf(markdown, isTech, ...folders) {
   function changed([row, ...lines]) {
     const [name, was, now] = cellsOf(row),
       [, folder, own] = /^(.*\/)?(.*)$/.exec(name.replace(/`/g, '')),
-      told = (kind, text) =>
-        tag('span', text, `<strong>${says[0]?.[kind] ?? { was: '-', now: '+' }[kind]}</strong> ${inline(text)}`).replace(
-          '<span',
-          `<span class="${kind}"`,
-        ),
+      told = (kind, text) => tag('span', text, `<strong>${says(kind)}</strong> ${inline(text)}`).replace('<span', `<span class="${kind}"`),
       size = { plus: lines.filter((l) => l[0] === '+').length, minus: lines.filter((l) => l[0] === '-').length };
     let html = '',
       at = { '-': 0, '+': 0 };
@@ -322,62 +270,68 @@ export function pageOf(markdown, isTech, ...folders) {
   /** `front-end: only the page of loans`: each side as a colored word, then what is said about it. */
   function sidesOf([names, more]) {
     const known = Object.keys(SIDES).filter((side) => SIDES[side].test(names)),
-      shown = known.length ? known.map((side) => [side, says.sides?.[side] ?? side]) : [['', names.trim()]];
+      shown = known.length ? known.map((side) => [side, says(side)]) : [['', names.trim()]];
     return tag('p', names + more, shown.map(([side, name]) => `<b class="side ${side}">${words(name)}</b>`).join('') + ' ' + inline(more));
   }
-  /** The order: the title with the ticket and the side that changes, the task, "What was done" when there is one, the rest of the plan.
-   *  Folded: 7 and later, all without a number after the plan began, and the small parts of "What was done". */
-  function whole(lines) {
-    const parts = partsOf(lines),
-      first = parts.findIndex(([line]) => numberOf(line) === 1);
-    if (first < 0) return blocks(lines);
-    const end = parts.findIndex(([line], i) => i > first && /^##?\s/.test(line)),
-      task = parts.splice(first, (end < 0 ? parts.length : end) - first),
-      done = new Set(parts.slice(1, first)),
-      link = task[0].findIndex((line) => ONLY_LINK.test(line)),
-      sides = task[0].filter((line) => SIDE_ROW.test(line)).flatMap((line) => sidesIn(line).map(sidesOf));
-    if (first && link > 0) parts[0].splice(1, 0, ...task[0].splice(link, 1));
-    task[0] = task[0].filter((line) => !SIDE_ROW.test(line));
-    parts.splice(Math.min(first, 1), 0, ...task);
-    for (const own of done)
-      for (const line of own.splice(0)) {
-        const [first = '', text = '', ...more] = cellsOf(line),
-          [, sign, what] = /^([✔✘])\uFE0F?\s*(.*)$/u.exec(text) ?? [];
-        if (sign && !more.length && /^E\d/.test(first)) for (const e of first.match(/E\d+/g)) seen.set(e, [sign, what]);
-        else own.push(line);
-      }
-    let html = '',
-      open = 0, // the size of the heading that is folded now
-      part = 0;
-    for (const own of parts) {
-      const size = /^#*/.exec(own[0])[0].length,
-        number = numberOf(own[0]);
-      if (open && size <= open) {
-        html += '</details>';
-        open = 0;
-      }
-      if (size < 3 && size) part = number;
-      if (!open && size > 1 && (done.has(own) ? size === 3 : size === 2 && (number > 6 || !number))) {
-        const heading = own[0].replace(/^#+\s+(?:\d+[.)]\s*)?/, '');
-        if (done.has(own) && !blocks(own.slice(1), part)) continue; // its rows went to the examples
-        html += `<details${number === 7 ? ' class="check"' : /technical decision|القرارات التقنية/i.test(heading) ? ' open' : ''}><summary>${tag('h' + size, heading, inline(heading))}${number === 7 ? '<!-- sum -->' : ''}</summary>`;
-        open = size;
-        own.shift();
-      }
-      const body = blocks(own, part);
-      html += part && part < 7 ? `<section class="${part === 4 ? 'ask' : 'p' + part}">${body}</section>` : body;
-      if (own === parts[0]) html += sides.join('');
-    }
-    const [, checks = ''] = html.split('<!-- sum -->'),
-      sizes = [...checks.matchAll(/<h3[^>]*>(.*?)<\/h3><table>(.*?)<\/table>/g)].map(
+  /** Each part folded when its heading is a small one, so that the text above it stays short. */
+  function folded(lines, part = 0) {
+    return partsOf(lines)
+      .map((own) => {
+        const [, marks, heading] = /^(#+)\s+(.*)$/.exec(own[0]) ?? [];
+        if (marks !== '###') return blocks(own, part);
+        const body = blocks(own.slice(1), part);
+        if (!body) return ''; // its rows went to the examples
+        const isOpen = /technical decision|القرارات التقنية/i.test(heading) ? ' open' : '';
+        return `<details${isOpen}><summary>${tag('h3', heading, inline(heading))}</summary>${body}</details>`;
+      })
+      .join('');
+  }
+  /** What Sanad checks: the last part of a plan. It opens when something was not tried or failed. */
+  function checksOf(lines) {
+    const html = blocks(lines.slice(1), 8),
+      heading = lines[0].replace(/^#+\s+(?:\d+[.)]\s*)?/, ''),
+      sizes = [...html.matchAll(/<h3[^>]*>(.*?)<\/h3><table>(.*?)<\/table>/g)].map(
         ([, name, rows]) => `${name}: ${rows.split(/<tr[^>]*><td/).length - 1}`,
       ),
       passed = [...seen.values()].filter(([sign]) => sign === '✔').length,
-      sum = seen.size ? `${says.passed ?? '✓'} ${passed}/${seen.size}` : `${sizes.slice(0, 3).join(' · ')}. ${says.skip ?? ''}`;
-    if (passed < seen.size) html = html.replace('class="check"', '$& open');
-    return html.replace('<!-- sum -->', () => `<span>${sum}</span>`) + (open ? '</details>' : '');
+      sum = seen.size ? `${says('passed')} ${passed}/${seen.size}` : `${sizes.slice(0, 3).join(' · ')}. ${says('skip')}`;
+    return `<div class="text"><details class="check"${passed < seen.size ? ' open' : ''}><summary>${tag('h2', heading, inline(heading))}<span>${sum}</span></summary>${html}</details></div>`;
   }
-  const title = markdown.split('\n')[0].replace(/^#+ /, ''),
+  /** A plan: "What was done" when there is one, between its title and its parts. */
+  function drawn(lines) {
+    const from = lines.findIndex((line) => numberOf(line) === 1),
+      heading = lines[0].startsWith('# ') ? lines[0].slice(2) : '',
+      plan = readPlan(lines.slice(from).join('\n')),
+      done = lines.slice(heading ? 1 : 0, from).filter((line) => {
+        const [first = '', text = '', ...more] = cellsOf(line),
+          [, sign, what] = /^([✔✘])\uFE0F?\s*(.*)$/u.exec(text) ?? [];
+        if (!sign || more.length || !/^E\d/.test(first)) return true;
+        for (const e of first.match(/E\d+/g)) seen.set(e, [sign, what]);
+      });
+    for (const { rows } of plan.sections)
+      for (const row of rows) if (row.numbers.length) row.own = row.numbers.map((id) => ticket?.units[id - 1]?.text ?? '').filter(Boolean);
+    const { link, noLink, side = '' } = plan.story;
+    return drawPlan(plan, {
+      inline,
+      picture,
+      seen,
+      title: heading && tag('h1', heading, inline(heading)),
+      link: `${sidesIn(side).map(sidesOf).join('')}${link ? lined('p', link) : lined('p', `${arabic ? 'بلا رابط' : 'No link'}: ${noLink ?? ''}`)}`,
+      done: done.some((line) => line.trim()) && from > 1 ? `<div class="text">${folded(done)}</div>` : '',
+      checks: checksOf(partOf(lines, 8) ?? ['']),
+    });
+  }
+  const reviewed = () =>
+    drawReview(review, {
+      ...review,
+      inline,
+      title: tag('h1', title, inline(title)),
+      link: p(`[${review.name}](${review.url})`),
+      checks: review.checks && `<div class="text">${blocks(review.checks.split('\n'))}</div>`,
+    });
+  const p = (text) => lined('p', text),
+    isPlan = !isTech && !review && partOf(markdown.split(/\r?\n/), 1),
+    title = markdown.split('\n')[0].replace(/^#+ /, ''),
     lines = markdown.split(/\r?\n/);
-  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(isTech)}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${textOf(ROOT + '/look.html')}${whole(arabic ? inArabic(lines) : lines)}\n`)}`;
+  return `<!DOCTYPE html>\n${tag('html', own, `${headOf(isTech ? 'tech.css' : isPlan || review ? 'plan.css' : '')}\n<title>${esc(title.replaceAll('`', ''))}</title>\n${textOf(ROOT + '/look.html')}${isPlan || review ? `${review ? reviewed() : drawn(lines)}\n<script>\n${textOf(ROOT + '/plan.js')}</script>` : `<div class="text">${blocks(arabic ? inArabic(lines) : lines)}</div>`}\n`)}`;
 }

@@ -654,7 +654,7 @@ function evidence(missing, refs) {
     hasWord = planned > 0 && saidPush(planned); // said once is enough, also before the hand-over
   for (const p of lib.openPoints(here, refs)) {
     if (p.id === 'done' && hasWord) continue;
-    const a = accepted[p.id],
+    const a = accepted[p.id] ?? p,
       words = plain(a?.words ?? ''),
       typed = (text) => plain(text) === words || (words.length >= 10 && plain(text).includes(words));
     if (a?.what === p.what && typedAfter(p.since).some(typed)) open.push(`${p.what} (you wrote: "${a.words}")`);

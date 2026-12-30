@@ -228,120 +228,151 @@ test('a command that prints nothing is stopped with its children, one that print
 let count = 0;
 const file = (text) => { const f = path.join(temp, `text${++count}.md`); fs.writeFileSync(f, text); return f; };
 /** A plan in its form, in both languages. The words are short; the signs say what each line is. */
-const EXAMPLES = '| E1 | 9 | 0 |\n| E2 | 10 | 1 |\n', codeOf = (why, more = '') => `   \`a.js:1\`\n   \`\`\`js\n   one // ${why}\n${more}   \`\`\`\n`;
+const EXAMPLES = '| E1 | 9 | 0 |\n| E2 | 10 | 1 |\n', TICKET = '# TICKET-7 Late\n\n## Steps\n1. A reader extends a loan on day 11.\n\n## Requirements\n- A loan is late after the 10th.\n- Staff sees why.\n\n## Impact\nBooks come late.\n\n| Day | Late |\n|---|---|\n| 11 | yes |\n\nAttachments: none\n\n## The developer\'s words\nwork on it\n';
 const PLAN = `
 ## 1. The problem
 [TICKET-7](https://example.com/TICKET-7)
 | Side | back-end: the rule. The page stays |
-
-The reader extends a loan on day 11, and the page lets it through.
+Sara extends a loan on day 11, and the page lets it through.
 **Same cause elsewhere:** the list of the teacher, in this task.
 
-| Day 11 | The page | Saved |
-|---|---|---|
-| Extend | ✘ \`new\` (too late) | A · ✘ B |
-| After it | ✔ refused | A |
+| Person | Who | Today | After |
+|---|---|---|---|
+| Sara (reader) | has the book | extends it on day 11 | ✔ sees why not |
+| Ali (reader) | waits for it | ✘ waits a week more | ✔ gets it in time |
 
-✘ The server compares with the wrong day.
+## 2. The ticket
+### Steps
+| T1 | Sara extends on day 11 | Today \`a.js:1\` |
+### Requirements
+| T2 | Day 11 is late | Step 1 | includes a reader who is signed out |
+| T3 | Staff sees the reason | Step 1 |
+### Impact
+| T4 | Books come late | Info |
+| T5 | A table: late on day 11 | Info |
 
-## 2. The way of the request in the code
+## 3. Not in the ticket
+| E2 | Sara presses twice | Only one week is added | \`a.js:1\` | Q1 |
+### Who writes and who shows
+No value: the change decides by the day alone
+
+## 4. The way in the code
 1. **The page** sends day 11.
-${codeOf('it asks')}2. ✘ **The service** compares 11 with 12.
+   \`a.js:1\`
+   \`\`\`js
+   one // it asks the server
+   \`\`\`
+2. ✘ **The service** compares 11 with 12.
+   \`a.js:1\`
+   \`\`\`js
+   one // The fault: the days meet
+   \`\`\`
+3. **The database** keeps a new date.
 
-${codeOf('The fault: the days meet')}3. **The database** keeps a new date.
-
-## 3. The solution
-**Why it went wrong:** wrong day.
-**How it is solved:** right day.
-
+## 5. The solution
+### 1. The right day
+**Why:** the old code compares with the wrong day.
 \`a.js:1\`
 \`\`\`js
 - one // it was day 12
-+ if (day > 10) { // day 11 is after 10, so it is late
++ if (day > 10) {
++   refuse(); // day 11 is after 10, so it is late
++ }
+...
 \`\`\`
-| | |
-|---|---|
-| Why not in the page? | One place |
-| Price | none |
-| What stays | the text |
+| Sara | ✘ a new date · the reason |
+| Ali | ✔ the book |
+### Words of the code
+| \`refuse\` | stops here and tells why |
 
-### Technical decisions
-| What we use | Instead of | Why | The rule |
-|---|---|---|---|
-| one rule | two rules | they differ later | one rule, one place |
+## 6. The technical decision
+### One rule in one place
+Two pages ask for it.
+**Cost:** How many places do we change?
+✘ **A rule in each page** 2: one is forgotten.
+\`\`\`js
+if (late) return; // each page asks by itself
+\`\`\`
+✔ **One rule** 1: one place.
+\`\`\`js
+refuse(); // all come through here
+\`\`\`
+**Rule:** one rule stands in one place.
+**Check:** A third page comes. How many places?
+- ✘ Three | The rule holds for all.
+- ✔ None | It comes through the same place.
 
-## 4. Your decision
-### Q1 Is day 10 still allowed?
-- ★ Yes, the ticket says so.
-- ✔ The reader gets a new date on day 10.
-- ✘ The reader sees a refusal on day 10.
-- § nothing says it
+## 7. Questions
+### Q1 Does a second press count?
+> A loan is late after the 10th.
+Silent: it does not say what a second press does to Ali.
+§ \`a.js:1\` lets both through
+- ★ No | Ali gets the book in time | No. Only the first press counts.
+- Yes | Ali waits longer | Yes. Each press counts.
 
-## 5. Apply it yourself
-1. **Compare with the 10th** under the line that is there.
-${codeOf('the old day', '   + two // the 10th\n')}   ✔ a refusal
-
-## 6. What to remember
-1. One rule.
-2. One place.
-3. One test.
-
-## 7. What Sanad checks
+## 8. What Sanad checks
 ### Examples
 | | Case | Result |
 |---|---|---|
 ${EXAMPLES}`;
+/** The same in Arabic, without a question. */
 const PLAN_AR = `
 ## 1. المشكلة
 No link: طلب في المحادثة
 | الجهة | فرونت اند وباك اند: الصفحة والقاعدة |
-
-القارئ يمدد الإعارة في يوم 11، والصفحة تقبل ذلك.
+سارة تمدد الإعارة في يوم 11، والصفحة تقبل ذلك.
 **نفس السبب في مكان ثاني:** لا يوجد، وبحثنا في كل الصفحات.
+| سارة (قارئة) | معها الكتاب | ✘ يظهر لها موعد جديد | ✔ يظهر لها سبب الرفض |
 
-| يوم 11 | الصفحة |
-|---|---|
-| القارئ يضغط تمديد | ✘ موعد جديد |
-| بعد الحل | ✔ رفض |
+## 2. التذكرة
+### Steps | الخطوات
+| T1 | سارة تمدد في يوم 11 | اليوم \`a.js:1\` |
+### Requirements | الشروط
+| T2 | يوم 11 متأخر | الخطوة 1 |
+| T3 | الموظف يرى السبب | الخطوة 1 |
+### Impact | الأثر
+| T4 | الكتب تتأخر | معلومة |
+| T5 | جدول: يوم 11 متأخر | معلومة |
 
-✘ المقارنة بيوم خاطئ.
+## 3. لم تذكره التذكرة
+لا شيء: بحثنا في الكود كله
+لا قيمة: يقارن باليوم فقط
 
-## 2. رحلة الطلب في الكود
+## 4. الطريق في الكود
 1. ✘ **الخادم** يقارن اليوم بالعدد 12.
-${codeOf('الخطأ: يقارن بيوم 12')}2. **قاعدة البيانات** تحفظ الموعد.
+\`a.js:1\`
+\`\`\`js
+one // الخطأ: يقارن بيوم 12
+\`\`\`
+2. **قاعدة البيانات** تحفظ الموعد.
 
-## 3. الحل
-**ليش صار:** المقارنة بيوم خاطئ.
-**كيف انحل:** باليوم الصحيح.
-
+## 5. الحل
+### 1. اليوم الصحيح
+**لماذا:** المقارنة بيوم خاطئ.
 \`a.js:1\`
 \`\`\`js
 + if (day > 10) { // يوم 11 بعد يوم 10، فهو متأخر
 \`\`\`
-| ليش مو هناك؟ | مكان واحد |
-|---|---|
-| ثمن الحل | لا شيء |
-| ما الذي يبقى؟ | نص الصفحة |
+| سارة | ✔ سبب الرفض |
+### كلمات الكود
+| \`day\` | اليوم الذي ضغطت فيه سارة |
 
+## 6. القرار التقني
 لا قرار: سطر واحد يتغير
 
-## 5. طبّقها بنفسك
-1. **قارن بيوم 10** تحت السطر الموجود.
-${codeOf('اليوم القديم', '   + two // يوم 10\n')}   ✔ رفض الطلب
-
-## 6. الخلاصة
-1. قاعدة.
-2. مكان.
-3. اختبار.
-
-## 7. فحص سند
+## 8. فحص سند
 ### التجارب
 | | الحالة | النتيجة |
 |---|---|---|
 ${EXAMPLES}`;
 const planOf = (text, plan = PLAN) => file(text + '\n' + plan);
-const pageIn = (dir) => fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'plan.html'), 'utf8').replace(fs.readFileSync(new URL('../look.html', import.meta.url), 'utf8'), ''), keptPage = async (text, dir = newRepo()) => { await says(review(dir, 'plan', file(text)), /Kept: /, 0); return pageIn(dir); };
-const review = (dir, ...args) => run('scripts/review.mjs', args, { cwd: dir });
+/** `review plan`, after `review ticket` when there is no ticket yet. */
+const pageIn = (dir) => fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'plan.html'), 'utf8').replace(fs.readFileSync(new URL('../look.html', import.meta.url), 'utf8'), '').replace(/<script>[^]*<\/script>/, ''), keptPage = async (text, dir = newRepo()) => { await says(review(dir, 'plan', file(text)), /Kept: /, 0); return pageIn(dir); };
+const review = async (dir, ...args) => {
+  const ticket = args[0] === 'plan' && args[1] && (args[2] ?? (fs.existsSync(path.join(stateDir(dir), 'review-fix_a', 'ticket.md')) ? '' : file(TICKET)));
+  if (ticket) { const r = await run('scripts/review.mjs', ['ticket', ticket], { cwd: dir }); assert.equal(r.code, 0, r.out + r.err); }
+  return run('scripts/review.mjs', args[0] === 'plan' ? args.slice(0, 2) : args, { cwd: dir });
+};
 const briefOf = (r) => fs.readFileSync(/Read the brief (\S+)/.exec(r.out)[1], 'utf8');
 /** One command of review, and what it must say. */
 const reviewed = (dir, wanted, ...args) => says(review(dir, ...args), wanted);
@@ -377,7 +408,7 @@ A deadline (موعد 5) is **ours**.
   for (const part of ['<h1>Late &#38; &#60;b&#62;</h1>', '(<bdi>موعد 5</bdi>) is <strong>ours</strong>', '<ol start="1"><li>Page</li><li>Service <code>a|&#60;i&#62;</code><ul><li>deeper</li></ul></li></ol>','<td><code>a|b</code></td><td>c | d</td>',
     '<td dir="rtl">', `src="data:image/png;base64,${Buffer.from('picture').toString('base64')}"`, '[bad](javascript:x) 2 * 3!</p>', '# &#60;script&#62;', 'light dark',
     '<td><code>Page.tsx:7</code><br><small>src/pages/loans/late/</small></td><td><code>src/a.ts</code></td>', '<a href="https://example.com/TICKET-7">TICKET-7</a> <code>src/pages/loans/late/Page.tsx</code>', '<label><input type="checkbox"><img ']) assert.ok(html.includes(part), part + '\n' + html);
-  assert.doesNotMatch(html, /<script|src="(?!data:)|href="(?!https:)|url\((?!data:)|{font:/);
+  assert.doesNotMatch(html, /<script|src="(?!data:)|href="(?!https:|#)|url\((?!data:)|{font:/);
   assert.match(html, /body \{[^}]*overflow-wrap: break-word/, 'a word breaks only when it fits on no line');
 });
 test('an Arabic page goes from right to left, and its code, JSON and numbers stay as they are', async () => {
@@ -407,59 +438,74 @@ test('review tech keeps only decisions, each whole and short, and files that exi
   for (const [from, to, wanted] of [['`Late.cs`', '`Lost.cs`', /باك اند: the project has no Lost\.cs/], ['`GET /api/loans`', 'a request', /no request between them/], ['Redis', '', /its decisions[^\n]*Not so: القراءة/], ['Redis', 'x'.repeat(41), /its decisions/], ['اليوم', 'http://localhost:3000', /local address/]]) { assert.ok(plan.includes(from), from); await says(review(dir, 'tech', file(plan.replace(from, to))), wanted, 2); }
   await says(review(dir, 'tech', file(plan.replace('`Late.cs` | ', '`Lost.cs` | جديد: '))), /^Kept/, 0);
 });
-test('review plan names all that the form lacks', async () => {
-  const less = [['| Side | back', '| Sid | back'], ['**Same cause', '**Cause'], ['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| ✔ refused', '| refused'], ['2. ✘ **The', '2. **The'], ['1. **The page** sends', '1. The page sends'], ['\n✘ The server compares with', '\nThe server compares with'], [' // day 11 is after 10, so it is late', ' // x'],
-    ['| Price | none |\n', ''], ['- ✔ The reader gets a new date on day 10.\n', ''], ['- § nothing says it\n', '- § \n'], ['   ✔ a', '   a'], ['3. One test.\n', ''], ['   one // the', '   two // the'], ['- one //', '- six //']];
-  const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN), dir = newRepo(), out = await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2);
-  for (const part of ['1 lacks the link', '1 lacks the row | Side', '1 lacks the line **Same cause elsewhere:**', '1 lacks the small example', '1 lacks the cause', '2 lacks at stop 1 its **name**', '2 lacks its form', '1 line(s) of code end without an explanation', 'a.js:1 does not have this code, copy it as it is: two', 'is: six',
-    '3 lacks the table of answers', '4 lacks below "Q1 Is day 10 still allowed?" the line ✔, §', '5 lacks its form', '6 lacks its form']) assert.ok(out.includes(part), part + '\n' + out);
-  assert.equal(out.trim().split('\n').length, 15, out); assert.ok(!fs.existsSync(gateFile(dir)));
-  await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /not kept:\n- it has no part 1, 2, 3, 5, 6, 7\.[^\n]*\n$/, 2);
-  await says(review(dir, 'plan', file(PLAN_AR.replace('// يوم 11 بعد يوم 10، فهو متأخر', '// day 11 is late'))), /without an explanation[^\n]*First: \+ if \(day > 10\)/, 2); await says(review(dir, 'plan', file(PLAN_AR.replace('يوم 11 بعد', 'day بعد'))), /sentences: day\./, 2);
-  await reviewed(dir, /Kept/, 'plan', planOf('x', PLAN.replaceAll('`a.js:1', '`api: b.cs:1')));
+test('review plan names each line that is not in its form, with the form, and the printed form is in order itself', async () => {
+  const dir = newRepo(), refused = async (...less) => { const text = less.reduce((plan, [from, to]) => { assert.ok(plan.includes(from), from); return plan.replace(from, to); }, PLAN); return (await says(review(dir, 'plan', file(text)), /the plan is not kept:/, 2)).trim().split('\n').slice(1); };
+  for (const [less, ...wanted] of [
+    [[['[TICKET-7](https://example.com/TICKET-7)', 'TICKET-7'], ['| Side |', '| Sid |'], ['**Same cause', '**Cause'], ['✘ waits', 'waits'], ['Ali (reader)', 'Ali']], 'part 1 lacks the link', 'part 1 lacks the side', 'part 1 lacks the same cause', 'part 1 lacks the people', 'the short role of this person is missing', 'it is no row of a person'],
+    [[['| T1 | Sara extends on day 11 | Today `a.js:1` |\n', '']], 'part 2 has no row for T1 "A reader extends a loan on day 11."', 'this section has no row', 'lacks the sections of the ticket Steps'],
+    [[['| Step 1 | includes', '| Info | includes'], ['reason | Step 1 |', 'reason | Info |']], '"Requirements" asks for something', 'no line of the ticket and no case of part 3 asks for this step'],
+    [[['Today `a.js:1`', 'Today `a.js:9`'], ['| T5 | A table', '| T5-T9 | A table']], 'the shared branch has no `a.js:9`', 'the ticket ends at T5', 'a row and a translation of its own'],
+    [[['| Only one week is added |', '| It gets its own ticket |']], 'never put off to another ticket'],
+    [[['| E2 | Sara presses twice | Only one week is added | `a.js:1` | Q1 |', '| E2 | Sara presses twice | Only one week |']], 'the case is not whole', 'part 3 lacks the cases', 'no line of part 2 or 3 points to Q1'],
+    [[['No value: the change', 'The change'], ['1. **The page** sends', '1. The page sends'], ['2. ✘ **The', '2. **The']], 'part 3 lacks who writes and who shows', 'the stop has no name', 'part 4 lacks ✘ at exactly one stop'],
+    [[['- one // it was', '- six // it was'], ['   one // it asks the server', '   one // x']], 'the shared branch does not have this code in a.js:1', 'ends without its explanation'],
+    [[['| Ali | ✔ the book |', '| Omar | ✔ the book |'], ['| `refuse` |', '| `late` |'], ['**Why:** the old', 'The old']], 'part 1 has nobody of this name', 'the step lacks the line Why'],
+    [[['**Rule:** one', 'One'], ['- ✔ None', '- ✘ None'], ['✔ **One rule**', '**One rule**']], 'lacks the code of both ways', 'lacks the rule', 'lacks the question to check yourself'],
+    [[['> A loan is late after the 10th.', '> A loan is never late.'], ['§ `a.js:1`', '`a.js:1`'], ['- ★ No', '- No'], ['| Yes. Each press counts.', '| نعم']], 'the ticket does not have the words behind >', 'how the project does the same today; two choices or more', 'the reply is not in English'],
+    [[['Two pages ask for it.', 'Two ' + 'pages '.repeat(30) + 'ask.'], ['| E1 | 9 | 0 |', '| a | 9 | 0 |']], 'One idea in a sentence', 'part 8 has no examples'],
+  ]) { const out = await refused(...less); for (const part of wanted) assert.ok(out.some((line) => line.includes(part)), part + '\n' + out.join('\n')); assert.ok(out.every((line) => /^- (line \d+, "|part \d |its |no |part 8)/.test(line)), out.join('\n')); }
+  assert.ok(!fs.existsSync(gateFile(dir)));
+  await says(review(dir, 'plan', file('# Late\n' + EXAMPLES)), /- it has no part 1: a heading ## 1\.[^]*no part 8/, 2);
+  await says(review(dir, 'plan', file(PLAN_AR.replace('// يوم 11 بعد يوم 10، فهو متأخر', '// day 11 is late'))), /if \(day > 10\)[^\n]*without its explanation/, 2); await says(review(dir, 'plan', file(PLAN_AR.replace('يوم 11 بعد', 'day بعد'))), /in a sentence: day\./, 2);
+  await reviewed(dir, /Kept/, 'plan', planOf('x', PLAN.replaceAll('`a.js:1`\n', '`api: b.cs:1`\n')));
+  // The form that is printed, with the code it speaks of.
+  const at = (lines) => Array.from({ length: 60 }, (_, i) => lines[i + 1] ?? '//').join('\r\n'), due = 'loan.DueDate = loan.DueDate.AddDays(7);', shown = '<b>{loan.dueDate}</b>', mine = { 'api/LoanService.cs': at({ 12: 'loan.DueDate = day;', 31: 'var loan = await FindAsync(id);', 32: due }), 'api/ClosingService.cs': at({ 8: 'DueDate = loan.DueDate,', 9: 'loan.DueDate = nextDay;' }), 'web/Loans.tsx': at({ 22: shown, 40: 'await api.post(`/loans/${id}/extend`);' }), 'web/Desk.tsx': at({ 51: shown }), 'api/Guard.cs': 'public static bool IsOpen(Day day) => day.Open;\r\n' };
+  const lib = newRepo({ files: mine }), form = (await reviewed(lib, /The rules of the form/, 'plan')).replace(/^<!--[^]*/m, '').replace('C:/temp/late.png', 'late.png').replace(/T(\d+)/g, (_, n) => 'T' + (Number(n) + 1)).replace('### Steps |', '| T1 | مهمة عاجلة | معلومة |\n### Steps |'), ticket = file('# LIB-7\n**Severity:** Major\n## Steps\na1\na2\na3\n## Requirements\nNo loan is extended late.\nStaff can extend a loan at any time.\n## Impact\nb1\nb2\nb3\n\nAttachments: late.png\n'); write(temp, 'late.png', 'picture');
+  await reviewed(lib, /### \(no heading\)\nT1 Severity: Major\n### Steps[^]*T10 late\.png \[picture: download it and LOOK at it\]\nA picture or a file cannot be opened\? Ask/, 'ticket', ticket); await reviewed(lib, /^Kept/, 'plan', file(form));
+  for (const [from, wanted] of [['، وعند إغلاق المكتبة `ClosingService.cs:9`', /write `DueDate` too, and part 3 does not say so: api\/ClosingService\.cs\./], ['، وصفحة الموظف `Desk.tsx:51`', /show `DueDate` too[^\n]*: web\/Desk\.tsx\./], ['![صورة الرفض](late.png)', /does not show this picture/], ['فتحتها: رسالة', /T10 is a file: open it and look\. It cannot be opened\? Ask/]]) { assert.ok(form.includes(from), from); await says(review(lib, 'plan', file(form.replace(from, ''))), wanted, 2); }
+  await reviewed(lib, /^Kept/, 'plan', file(form.replace('، وصفحة الموظف `Desk.tsx:51`', '').replace('\n## 4.', '\nشيء ثاني: `Desk.tsx` يعرض يوم الحجز\n\n## 4.')));
+  const uses = form.replace('+ if (loan.DueDate < today)', '+ if (IsOpen(today) && loan.DueDate < today)'); assert.notEqual(uses, form); // a rule of the project in a new place
+  await says(review(lib, 'plan', file(uses)), /starts to use `IsOpen`, a rule that the project has already, and part 3 does not say what it brings along/, 2); await reviewed(lib, /^Kept/, 'plan', file(uses.replace('| `DueDate` |', '| `IsOpen` | يفتح المكتبة الموظف `Guard.cs:1` | صفحة القارئ `Loans.tsx:22` |\n| `DueDate` |')));
+  await says(review(lib, 'ticket', file('# x\nno names\n')), /the line `Attachments: <name>, <name>` is missing/, 2);
 });
-test('a reader reads the first plan once, and what it misses goes into the plan', async () => {
-  const dir = newRepo({ files: NODE, commit: true }), plan = PLAN + '\n', read = (...more) => review(dir, 'read', file([...'1234567'].map((n) => n + ' | an answer').concat(more).join('\n')));
-  const first = await reviewed(dir, /hears nothing of it yet, no question either: first Start the helper sanad:reader[^]*show$/m, 'plan', file(plan)); assert.doesNotMatch(first + (await reviewed(dir, /no reader/, 'show')), /file:/);
-  await says(review(dir, 'read', file('1 | yes\n2 |')), /question 2, 3, 4, 5, 6, 7 has no answer/, 2);
-  await says(read('4 | missing: why was it 12?', 'word | cache | part 1'), /Kept/, 0);
-  assert.doesNotMatch(await reviewed(dir, /could not answer all[^]*- 4 \| missing: why was it 12\?\n- word \| cache/, 'show'), /file:/);
-  await says(review(dir, 'plan', file(plan)), /nothing changed, and the reader could not answer: 4/, 2);
-  await reviewed(dir, /Its page: file:\S+plan\.html\nNow end[^\n]*as soon as/, 'plan', file(plan + 'It was 12 by mistake.')); writeJson(openedFile(dir), { tree: treeOf(dir), links: ['L'] }); await reviewed(dir, /first\*\*: L, the login/, 'show'); const { planned } = readJson(gateFile(dir));
-  await reviewed(dir, /Its page: file:\S+\n$/, 'plan', file(plan + 'As they said.')); assert.equal(readJson(gateFile(dir)).planned, planned);
+test('a reader and a judge read the first plan once, and what they miss goes into the plan', async () => {
+  const dir = newRepo({ files: NODE, commit: true }), plan = PLAN + '\n', read = (...more) => review(dir, 'read', file([...'123456'].map((n) => n + ' | an answer').concat(more).join('\n'))), judge = (...lines) => review(dir, 'judge', file(['Lines | fine | all read', 'Values | fine | none', ...lines].join('\n')));
+  const first = await reviewed(dir, /hears nothing of it yet, no question either: first, in one message: Start the helper sanad:reader[^]*Start the helper sanad:judge[^]*ticket\.md[^]*show$/m, 'plan', file(plan)); assert.doesNotMatch(first + (await reviewed(dir, /not read yet[^]*sanad:reader[^]*sanad:judge/, 'show')), /file:/);
+  await says(review(dir, 'read', file('1 | yes\n2 |')), /2, 3, 4, 5, 6 has no answer/, 2); await says(judge('Q1 | open | nothing there'), /E2 has no answer/, 2);
+  await says(read('4 | missing: why was it 12?', 'word | cache | part 1'), /Kept/, 0); assert.doesNotMatch(await reviewed(dir, /not read yet[^]*sanad:judge/, 'show'), /sanad:reader/);
+  await says(judge('Q1 | answered | "late after the 10th"', 'E2 | fine | no line'), /Kept/, 0);
+  assert.doesNotMatch(await reviewed(dir, /Not all is right yet[^]*- 4 \| missing: why was it 12\?\n- word \| cache[^\n]*\n- Q1 \| answered \| Does a second press count\? \| "late/, 'show'), /file:/);
+  await says(review(dir, 'plan', file(plan)), /answers this question already, take it out: Does a second[^]*nothing changed, and there is still open: 4/, 2);
+  const right = plan.replace(/## 7\.[^]*?(?=## 8\.)/, '').replace('| Q1 |', '| Step 1 |');
+  await reviewed(dir, /Its page: file:\S+plan\.html\nNow end[^\n]*as soon as/, 'plan', file(right)); writeJson(openedFile(dir), { tree: treeOf(dir), links: ['L'] }); await reviewed(dir, /first\*\*: L, the login/, 'show'); const { planned } = readJson(gateFile(dir));
+  await reviewed(dir, /Its page: file:\S+\n$/, 'plan', file(right.replace('forgotten', 'left out'))); assert.equal(readJson(gateFile(dir)).planned, planned);
 });
-test('a result that only a programmer reads is sent back, and the form has Arabic words', async () => {
+test('a result that only a programmer reads is sent back, and the words of the ticket stand beside their numbers', async () => {
   const dir = newRepo(), rows = (...results) => PLAN_AR.replace(EXAMPLES, results.map((r, i) => `| E${i + 1} | البريد null | ${r} |\n`).join(''));
   await says(review(dir, 'plan', file('# التأخر\n' + rows('200 وnull', '`200` and `null`', 'None', '[]', 'النموذج فارغ (200، null)', '115.00', '0', 'OK'))), /not kept:\n- E1, E2, E3, E4: the result says only what the code answers\.[^\n]*\n$/, 2);
-  const split = '\nيصل مع Part 2، والملف `Part 2.md`.\n\n| الجزء | ماذا |\n|---|---|\n| Part 1 | الجدول |\n\n```json\n{ "a": "Part 3" }\n```\n\n## 7. ';
-  const page = (plan) => keptPage(plan, dir), ar = await page('# التأخر\n' + rows('النموذج فارغ').replace('\n## 7. ', split));
-  for (const part of ['<p dir="rtl">بلا رابط: طلب في المحادثة</p>', 'يصل مع الجزء 2، والملف <code>Part 2.md</code>', '<td dir="rtl">الجزء 1</td>', 'Part 3']) assert.ok(ar.includes(part), part + '\n' + ar);
-  assert.doesNotMatch(ar, /No link/); assert.equal(readJson(gateFile(dir)).parts, 1, 'the plan itself keeps the words of the form');
-  assert.match(await page('# Late\n' + PLAN.replace(/\[TICKET-7.*/, 'No link: a chat on Part 1')), /No link: a chat on Part 1/);
+  const ar = await keptPage('# التأخر\n' + rows('النموذج فارغ'), dir); assert.ok(ar.includes('بلا رابط: طلب في المحادثة</p>'), ar); assert.doesNotMatch(ar, /No link/);
+  assert.match(fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'plan.md'), 'utf8'), /\| T2 A loan is late after the 10th\. \| يوم 11 متأخر \|/);
+  assert.match(await keptPage('# Late\n' + PLAN.replace(/\[TICKET-7.*/, 'No link: a chat on Part 1'), newRepo()), /No link: a chat on Part 1/);
 });
 test('a Latin word or a date turns nothing around it in an Arabic line', async () => {
   const lines = ['يرى {QA-02} مرتين: آخر الصفحة 1 وأول 2.', 'لغة {C#} مع {.NET 8}، و({30s}) هنا', 'في {2026-12-27} صار {90%} والفرق {-5} من 8.5', 'نسخة {API (v2)} من **{Release 5}** في [{A B}](https://x.com) الآن فقط']; // { } stands alone
-  const text = [...lines, '| أ | ب |\n|---|---|\n| x | QA-02 في 2 |', '## 5. طبّقها'].join('\n\n').replace(/[{}]/g, ''), page = (await keptPage('# التأخر\n' + PLAN_AR.replace('## 5. طبّقها', text))).replace(/<bdi dir="ltr">(.*?)<\/bdi>/g, '{$1}');
+  const text = [...lines, '| أ | ب |\n|---|---|\n| x | QA-02 في 2 |'].join('\n\n').replace(/[{}]/g, ''), page = (await keptPage('# التأخر\n' + PLAN_AR + '\n' + text)).replace(/<bdi dir="ltr">(.*?)<\/bdi>/g, '{$1}');
   for (const part of [...lines.slice(0, 3), 'من <strong>{Release 5}</strong> في <a href="https://x.com">{A B}</a>', '{API (v2)}', '<td>{QA-02} في 2</td>']) assert.ok(page.includes(part), part + '\n' + page);
 });
-test('the page and its parts', async () => {
-  const [en, ar] = await Promise.all([keptPage('# Late\n' + PLAN), keptPage('# التأخر\n' + PLAN_AR)]), [open, ...folded] = en.split('<details'); assert.equal(folded.length, 1);
-  for (const part of ['<section class="p1"><h2 dir="ltr">1. The problem</h2><p class="lead" dir="ltr">', '<td><b class="bad"><code>new</code></b><i>(too late)</i></td><td><b dir="ltr">A</b><b class="bad" dir="ltr">B</b></td>', '<td><b class="good" dir="ltr">refused</b></td>', '<strong>The cause:</strong> The server',
-    '<li class="bad"><h3 dir="ltr">The service</h3><p dir="ltr">compares 11 with 12.</p><div class="lines"><header dir="ltr"><code>a.js:1</code></header><div class="bad"><span dir="ltr">The fault: the days meet</span><code dir="ltr">one</code></div></div></li>', '<div class="bad"><span dir="ltr">it was day 12<', '<div class="good"><span dir="ltr">day 11 is after 10, so it is late</span><code dir="ltr"><i class="k">if</i> <i class="b0">(</i>day &#62; <i class="n">10</i><i class="b0">)</i> <i class="b0">{</i></code>',
-    '<section class="ask"><h2 dir="ltr">4.', '<strong>My advice:</strong> Yes', '<strong>If yes:</strong> The', '<strong>If no:</strong> The', '<strong>Where it is said:</strong> nothing', '<div class="good"><span dir="ltr">the 10th</span>', '<strong>You should see:</strong> a refusal', 'class="p6"']) assert.ok(open.includes(part), part + '\n' + open);
-  assert.doesNotMatch(open, /[★✔§✘]/); assert.ok(folded[0].startsWith(' class="check"><summary><h2 dir="ltr">What Sanad checks</h2><span>Examples: 2. You can skip this.</span></summary>'), folded[0]); assert.ok(folded[0].includes('<tr class="try "><td>E1</td>'), folded[0]);
-  const q = '\n## 4. قرارك\n### Q1 هل يوم 10 مسموح؟\n- **★ نعم** قول المهمة.\n✔ إن قلت نعم: موعد جديد.\n- ✘ رفض.\n- § `docs/rules.md:4`\n\n## 5. ', asked = await keptPage('# التأخر\n' + PLAN_AR.replace('No link: طلب في المحادثة', '[LIB-7 Extend a loan](https://example.com/LIB-7)').replace('فرونت اند وباك اند: الصفحة والقاعدة', 'فرونت اند: الصفحة. باك اند: القاعدة').replace('\n## 5. ', q));
-  for (const part of ['<bdi>فرونت اند</bdi></b> الصفحة.', '<b class="side back"><bdi>باك اند</bdi></b> القاعدة</p><section', '<strong>السبب:</strong>', '<strong>رأيي:</strong> نعم قول المهمة', '<li class="yes" dir="rtl"><strong>إذا نعم:</strong> موعد', 'إذا لا:<', '<code>docs/rules.md:4</code>', '<p><bdi><a href="https://example.com/LIB-7">LIB-7 Extend a loan</a></bdi></p>', '<span>التجارب: 2. تقدر تتخطاها.</span>']) assert.ok(asked.includes(part), part + '\n' + asked);
-  assert.ok(ar.includes('<span dir="rtl">يوم 11 بعد يوم 10، فهو متأخر</span><code dir="ltr"><i'), ar);
-  assert.match(en, /<\/h1><p>.*TICKET-7<\/a><\/bdi><\/p><p dir="ltr"><b class="side back">Back-end<\/b> the rule\. The page stays<\/p><section/); assert.match(ar, /<\/h1><p dir="rtl"><b class="side front"><bdi>فرونت اند<\/bdi><\/b><b class="side back"><bdi>باك اند<\/bdi><\/b> الصفحة والقاعدة<\/p><section/);
-  assert.doesNotMatch(en + ar, /<script|onclick/);
+test('the page and its parts: the people, the ticket beside the solution, the stops, the steps, both ways and the reply', async () => {
+  const [en, ar] = await Promise.all([keptPage('# Late\n' + PLAN), keptPage('# التأخر\n' + PLAN_AR)]), at = ['<nav>', '<section id="story"><h1', '<section id="ticket">', '<section id="gaps">', '<section id="way">', '<section id="lesson">', '<section id="answer">', 'class="check"'].map((part) => en.indexOf(part));
+  assert.ok(at.every((place, i) => place > (at[i - 1] ?? -1)), String(at)); assert.doesNotMatch(en, /id="done"/);
+  for (const part of ['<div class="who actor "><b>S</b>', '<div class="who wrong"><b>A</b><div><strong>Ali <small>(reader)</small></strong><span>waits for it</span><em>waits a week more</em>', '<path class="good"', '<span class="all">3 covered</span>', '<h3>Requirements</h3>', '<b dir="ltr">Day 11 is late</b><p class="how" dir="ltr">includes a reader who is signed out</p></div><div class="en" dir="auto">A loan is late after the 10th.</div>', 'Sara (reader) extends on day 11', '<strong>Sara <small>(reader)</small></strong>', '<button type="button" class="to" data-step="1">Step 1</button>', 'There today<code>a.js:1</code>',
+    '<details class="part"><summary><h3>Impact</h3><span>asks for nothing</span></summary>', '<td dir="auto">11</td><td dir="auto">yes</td>', 'data-question="1">Question 1<', 'data-stop="1" class="fault" aria-pressed="false"><b>The service</b>', '<div class="row hot"><code dir="ltr">one</code><p dir="ltr">The fault: the days meet</p>', '<h4 class="old">This goes out</h4><div class="row old"><b class="sign">✕</b><code dir="ltr">one</code>', '<h4 class="new">And this comes in its place</h4>',
+    '<button type="button" class="word" data-means="stops here and tells why">refuse</button>', '<span class="chip gone">a new date</span><span class="chip ">the reason</span>', '<strong>2</strong><div class="dots" aria-hidden="true"><i></i><i></i></div>', 'In any project: one rule stands', 'class="ok" aria-pressed="false" data-say="Right. It comes', 'From the ticket: Requirements', 'data-reply="No. Only the first press counts."><b>No<small>My advice</small></b>', '<span>Examples: 2. You can skip this.</span>', '<tr class="try "><td>E1</td>']) assert.ok(en.includes(part), part + '\n' + en);
+  for (const part of ['<html dir="rtl">', '<b class="side front"><bdi>فرونت اند</bdi></b><b class="side back"><bdi>باك اند</bdi></b> الصفحة والقاعدة', '<div class="scene alone"', '<h3>الشروط<span class="en">Requirements</span></h3>', 'هنا الخطأ. يقارن اليوم بالعدد 12.', 'data-means="اليوم الذي ضغطت فيه سارة">day</button>', '<span class="chip in">سبب الرفض</span>', 'التذكرة والمشروع يجيبان عن كل شيء', '<p class="big" dir="rtl">سطر واحد يتغير</p>', '<span>التجارب: 2. تقدر تتخطاها.</span>']) assert.ok(ar.includes(part), part + '\n' + ar);
 });
 test('review: two readers, every note answered, and the second read closes them', async () => {
   const dir = newRepo({ files: NODE });
   lateAfter(dir, 9);
   await reviewed(dir, /keep the plan first/, 'brief');
-  await says(review(dir, 'plan', file('## 1. Open http://localhost:3000')), /not kept:\n- it holds a local address[^]*no number\. Begin each row[^]*E1[^]*no part 2, 3, 5, 6, 7\./, 2);
-  const kept = await review(dir, 'plan', planOf('Late after the 10th'), file('TICKET-7, word for word')); assert.equal(kept.code, 0, kept.out);
+  await says(review(dir, 'plan', file('## 1. Open http://localhost:3000')), /not kept:\n- it holds a local address[^]*no examples: \| E1[^]*no part 2[^]*no part 8/, 2);
+  const kept = await review(dir, 'plan', planOf('Late after the 10th'), file(TICKET + 'TICKET-7, word for word')); assert.equal(kept.code, 0, kept.out);
   assert.doesNotMatch(pageIn(dir), /word for word/, 'the page does not repeat the ticket');
   let r = await review(dir, 'brief');
   assert.match(r.out, /sanad:reviewer-one[^]*sanad:reviewer-two/);
@@ -493,7 +539,7 @@ test('review: two readers, every note answered, and the second read closes them'
   assert.match(open(dir)[0], /the task grew/); lateAfter(dir, 12); r = await review(dir, 'brief'); assert.match(briefOf(r), /The task grew[^]*\n-[^\n]*> 10[^]*\n\+[^\n]*> 12/);
 });
 test('a new first read of a branch leaves no brief and no report of the earlier one, and keeps the plan and files that are not ours', async () => {
-  const dir = newRepo({ files: NODE, commit: true }); await review(dir, 'plan', planOf('The 10th'), file('TICKET-7')); await review(dir, 'brief');
+  const dir = newRepo({ files: NODE, commit: true }); await review(dir, 'plan', planOf('The 10th'), file(TICKET)); await review(dir, 'brief');
   const folder = path.join(stateDir(dir), 'review-fix_a'), all = () => fs.readdirSync(folder).sort();
   write(folder, 'mine.md', 'x'); await review(dir, 'add', 'two', file('No faults')); // sent back, so the read is not begun
   assert.deepEqual(all(), ['brief-one.md', 'brief-two.md', 'gate.json', 'mine.md', 'plan.html', 'plan.md', 'report-two.md', 'ticket.md']);
@@ -551,8 +597,8 @@ test('a pull request that exists: both briefs hold its ticket and its commit, an
   sh(dir, 'push', '-q', 'origin', 'HEAD:refs/pull/7/head'); sh(dir, 'switch', '-q', '-C', 'fix/a', 'main');
   write(temp, 'gh.mjs', `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-const real = child.spawnSync, stdout = JSON.stringify({ title: 'TICKET-7', body: 'The words of the author', baseRefName: process.env.PR_BASE, headRefOid: '${head}' });
-child.spawnSync = (name, ...more) => (name === 'gh' ? { status: 0, stdout } : real(name, ...more));
+const real = child.spawnSync, stdout = JSON.stringify({ url: 'https://github.com/x/y/pull/7', comments: [{ author: { login: 'noura' }, body: 'Two things:\\n- the **null check** is missing\\n- a day too late' }], reviews: [{ author: { login: 'x' }, body: '' }], title: 'TICKET-7', body: 'The words of the author', baseRefName: process.env.PR_BASE, headRefOid: '${head}' });
+child.spawnSync = (name, ...more) => (name === 'gh' ? { status: 0, stdout: more[0][0] === 'api' ? JSON.stringify({ who: 'ali', path: 'late.js', line: 3, body: 'thanks' }) : stdout } : real(name, ...more));
 syncBuiltinESMExports();`);
   const env = { PR_BASE: 'main', NODE_OPTIONS: '--import=' + pathToFileURL(path.join(temp, 'gh.mjs')) };
   const briefs = async (wanted, ...ticket) => {
@@ -576,14 +622,41 @@ syncBuiltinESMExports();`);
   const text = await briefs(['`origin/main` is 1 commit(s) ahead']), tree = /git show (\w+):<file>` and/.exec(text)[1];
   assert.doesNotMatch(text, /origin\/feature/); assert.deepEqual(mine(), before);
   assert.match(sh(dir, 'show', tree + ':late.js'), /d > 9/); assert.match(sh(dir, 'show', tree + ':newer.js'), /late\.js/);
-  const comments = file('The null check: done, late.js:2'), page = (wanted, code) => says(review(dir, 'done', '--pr', '7', comments), wanted, code);
+  const pr = (...args) => run('scripts/review.mjs', ['done', '--pr', '7', ...args], { cwd: dir, env }), form = `# Late loans
+## 1. The verdict
+A reader gets a week too many when it is merged now.
+> One case is left.
+## 2. What was said before
+| C1 | "the null check is missing" | nobody looks for an empty day | ✔ it looks now | \`late.js:3\` |
+| C1 | "a day too late" | the 10th counts as late | ✘ small: one day | \`late.js:3\` |
+| C2 | "thanks" | a friendly word | Info |
+## 3. The faults
+### 1. A reader is refused on the 10th
+The reader extends on the last day and sees a refusal.
+\`late.js:3\`
+\`\`\`js
+-   return d > 9; // the 10th is refused
++   return d > 10; // the 10th is still allowed
+\`\`\`
+> The 10th is refused here. Please allow it.
+## 4. Small notes
+| 2 | a word is wrong |
+## 5. Questions
+| O1 | which clock counts? |
+| 3 | an empty day passes |
+`, page = (wanted, code, ...less) => says(pr(file(less.reduce((all, [from, to]) => { assert.ok(all.includes(from), from); return all.replace(from, to); }, form))), wanted, code);
   await review(dir, 'add', 'one', file('Bug | late.js:3 | the 10th | late\nSmall | late.js:1 | a | b'), '--pr', '7');
-  await page(/both reports come first/, 2);
+  await says(pr(), /both reports come first/, 2);
   await review(dir, 'add', 'two', file(CHECKED + 'Bug | late.js:2 | null | false\nAsk | late.js:3 | UTC? | a day too late'), '--pr', '7');
-  assert.doesNotMatch(await reviewed(dir, /Nobody reads this one again/, 'answer', '1', 'refused', 'late.js:3 is what\nthe ticket asks', '--pr', '7'), /second read/);
-  const html = fs.readFileSync(new URL(/file:\S+/.exec(await page(/^Do not merge yet: note 3\n1 small note\(s\).* file:/, 0))[0]), 'utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
-  for (const part of ['1 refused: late.js:3 is what the ticket asks Bug late.js:3 the 10th late', '2 stands Small late.js:1 a b', '3 stands Bug late.js:2 null false', 'Ask late.js:3 UTC? a day too late', 'The null check: done, late.js:2', 'Check who is late late.js:3 nobody']) assert.ok(html.includes(part), part + '\n' + html);
-  await review(dir, 'answer', '3', 'refused', 'late.js:2 x', '--pr', '7'); await page(/^Merge\n1 small/, 0);
+  await page(/first node "\S+" done --pr 7/, 2);
+  await says(pr(), /The rules of the form[^]*C1 noura:\nTwo things[^]*C2 ali at late\.js:3:\nthanks[^]*1\. Bug \| late\.js:3[^]*3\. Bug[^]*2 \| Small[^]*O1 \| Ask/, 0);
+  await page(/part 3 lacks note 3\./, 2);
+  assert.doesNotMatch(await reviewed(dir, /Nobody reads this one again/, 'answer', '3', 'refused', 'late.js:3 is what\nthe ticket asks', '--pr', '7'), /second read/);
+  const out = await page(/^Do not merge yet: note 1\n1 small note\(s\) stand\. The page: file:/, 0), html = fs.readFileSync(new URL(/file:\S+/.exec(out)[0]), 'utf8');
+  for (const part of ['<p class="verdict bad">Do not merge yet</p>', '<a href="https://github.com/x/y/pull/7">#7 TICKET-7</a>', '<b class="sign">✓</b><div><b dir="ltr">nobody looks for an empty day</b>', 'the null check is missing (noura)</div>', '<h4 class="old">The code now</h4>', '<h4 class="new">What should stand there</h4>', 'refused: late.js:3 is what the ticket asks', 'UTC?: a day too late', '<code>late.js:1</code>', '<pre dir="ltr">One case is left.\n\n1. `late.js:3` The 10th is refused here. Please allow it.</pre>', 'who is late']) assert.ok(html.includes(part), part + '\n' + html);
+  for (const [wanted, ...less] of [[/C1 does not have these words/, ['the null check is missing', 'no null check']], [/part 2 lacks C2 of ali/, ['| C2 | "thanks" | a friendly word | Info |\n', '']], [/the pull request does not have this code in late\.js:3/, ['d > 9;', 'd > 8;']], [/the fault lacks what they do/, ['The reader extends on the last day and sees a refusal.\n', '']], [/the fault lacks the comment to post/, ['> The 10th is refused', 'The 10th is refused']], [/part 4 or 5 lacks 2, O1/, ['| 2 |', '| 9 |'], ['| O1 |', '| O2 |']], [/lacks the first line of the comment/, ['> One case is left.', '']], [/the pull request has no `late\.js:99`/, ['✔ it looks now | `late.js:3`', '✔ it looks now | `late.js:99`']]]) await page(wanted, 2, ...less);
+  await review(dir, 'answer', '1', 'refused', 'late.js:2 x', '--pr', '7'); const good = [form.slice(form.indexOf('### 1.'), form.indexOf('## 4.')), ''], also = ['| 2 | a', '| 1 | the 10th |\n| 2 | a'];
+  await page(/^Merge\n1 small/, 0, good, also); await page(/^Do not merge yet: C1\n/, 0, good, also, ['✘ small: one', '✘ one']);
 });
 test('the gate at the end names all that is missing at once; a whole part passes, stands above the plan, and only then the push is free', async () => {
   const dir = newRepo({ files: NODE, commit: true }), push = async (kind, wanted, talk = []) => { const r = await guard('git push -u origin fix/a', { cwd: dir, transcript: said(dir, talk) }); assert.equal(r.kind, kind, r.text); assert.match(r.text, wanted); };
@@ -595,8 +668,8 @@ test('the gate at the end names all that is missing at once; a whole part passes
   const part = '## ما تم\n| E1 | ✔ مقبول |\n| E2 | ✘ لم يُجرَّب: لا توجد ساعة |\n| 1، 2 | الاسم | غير واضح | اسم جديد | late.js:1 |\n', way = 'http://localhost:4100/loans (student, try), http://localhost:4100/login.\n| 1 | student: اضغط | فارغة | تظهر القائمة |\n### ملاحظات\nلا شيء\nلا قرار: سطر واحد\n### الكود\n| الملف | قبل | الآن |\n|---|---|---|\n| `a.js` | `one` | `two` |\n\n✔ كل ما طُلب\n\n✘ لا شيء';
   await done(part.replace('✔ مقبول', '✔ 200 وnull'), /- E1: the result says only what the code answers/, 2); await done(part, /Missing:\n- a\.js:[^]*\n- http:\/\/localhost:4100\/loans: the link/, 2); await done(part + way + '\n| 2 | a | b | c |\n| 3 | a | b | c |\n| 4 | a | b | c |', /4 steps are too many: three at most/, 2);
   const link = /Its page: (\S+)/.exec(await done(part + way, /hand-over is complete\.\n[^]*End your turn now\.[^]*- student: http:\/\/localhost:4100\/loans \(sign in at http:\/\/localhost:4100\/login\)[^]*its last line: Tell me when you have tried it, then we walk through the code\.\s*$/, 0))[1], html = fs.readFileSync(new URL(link), 'utf8');
-  assert.ok(html.indexOf('>1. ') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('>2. '), html);
-  const [shown, ...folded] = html.split(/<details(?: class="check".*?)?>/); assert.match(shown, /4100\/loans/); assert.match(html, /class="check" open>[^]*<span>Passed: 1\/2<\/span>[^]*<tr class="try good"><td>E1<\/td><td>9<\/td><td>0<small dir="rtl">مقبول<\/small><\/td><\/tr><tr class="try bad"/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time', 'What Sanad checks']);
+  assert.ok(html.indexOf('id="story"') < html.indexOf('ما تم') && html.indexOf('ما تم') < html.indexOf('id="ticket"'), html);
+  const [shown, ...folded] = html.slice(html.indexOf('id="done"'), html.indexOf('id="ticket"')).split('<details>'); assert.match(shown, /4100\/loans/); assert.match(html, /<p class="tried"[^>]*>✘ لم يُجرَّب/); assert.match(html, /class="check" open>[^]*<span>Passed: 1\/2<\/span>[^]*<tr class="try good"><td>E1<\/td><td>9<\/td><td>0<small dir="rtl">مقبول<\/small><\/td><\/tr><tr class="try bad"/); assert.deepEqual(folded.map((it) => /<h\d[^>]*>(.*?)<\/h/.exec(it)[1].replace(/<[^>]*>/g, '')), ['ملاحظات', 'الكود', 'Time']);
   // Only a word that the developer typed frees the push, not a paste.
   const at = readJson(gateFile(dir)).at, user = (content, ms) => ({ type: 'user', timestamp: new Date(at + ms).toISOString(), message: { content } });
   const waits = /the developer has written nothing since the hand-over\. Do: end your turn/; await push('deny', waits);
@@ -626,12 +699,12 @@ test('the code from start to end: each product file in the order given, folded, 
   const rest = old.slice(old.indexOf('</details>')); assert.match(rest, /<code>README\.md<\/code>, <code>locales\/ar\.json<\/code>, <code>src\/i18n\/ar\.ts<\/code>, <code>yarn\.lock<\/code><\/p><table><tr><td[^>]*>tests\/late\.test\.js<\/td><td[^>]*>the 11th is late</); assert.match(rest, /<ul class="yes"><strong>Closed<\/strong><li[^>]*>the 11th<\/li><li[^>]*>the 12th<\/li><\/ul><ul class="no"><strong>Left<\/strong><li[^>]*>the clock/); assert.ok(!html.includes('>x<'), 'a text only by name');
 });
 test('the page begins with the problem: a plan without it is refused, the task stands before "What was done", and any name and any file has its place', async () => {
-  const dir = newRepo({ files: { ...NODE, 'web/my page.js': 'const limit = 10;\n', 'web/same.js': 'the same words, in another place;\n' } }), problem = 'The reader extends a loan on day 11, and the page lets it through.\n';
-  for (const said of ['', '`late()` lets a loan through on day 11.\n', 'Late loans\n']) await says(review(dir, 'plan', planOf('# Late', PLAN.replace(problem, said))), /the plan is not kept:\n- part 1 lacks the problem: [^\n]*\n$/, 2);
+  const dir = newRepo({ files: { ...NODE, 'web/my page.js': 'const limit = 10;\n', 'web/same.js': 'the same words, in another place;\n' } }), problem = 'Sara extends a loan on day 11, and the page lets it through.\n';
+  for (const said of ['', 'Late loans\n']) await says(review(dir, 'plan', planOf('# Late', PLAN.replace(problem, said))), /the plan is not kept:\n- part 1 lacks the problem [^\n]*\n$/, 2);
   commit(dir, 'web/my page.js', 'const limit = 11;\n'); sh(dir, 'mv', 'web/same.js', 'web/moved.js'); sh(dir, 'commit', '-qm', 'moved');
   await review(dir, 'plan', planOf('# Late')); passed(dir); writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true });
   const rows = ['web/my page.js', 'web/moved.js'].map((name) => `| \`${name}\` | day 10 | day 11 |`).join('\n'), out = await says(review(dir, 'done', file(`## What was done\nThe 11th is late.\n| E1 | ✔ seen |\n| E2 | ✔ seen |\nNo link: a library\nNo decision: one line\n\n${rows}\n\n✔ the 11th\n\n✘ nothing`)), /complete/, 0);
-  const html = fs.readFileSync(new URL(/Its page: (\S+)/.exec(out)[1]), 'utf8'), at = ['<h1', 'TICKET-7</a>', '1. The problem</h2>', '<p class="lead" dir="ltr">The reader extends', '<table>', 'What was done</h2>', '2. The way of the request in the code</h2>'].map((part) => html.indexOf(part));
+  const html = fs.readFileSync(new URL(/Its page: (\S+)/.exec(out)[1]), 'utf8'), at = ['<h1', 'Sara (reader) extends a loan', 'TICKET-7</a>', 'class="scene"', 'What was done</h2>', 'Every line of the ticket'].map((part) => html.indexOf(part));
   assert.ok(at.every((place, i) => place > (at[i - 1] ?? 0)), String(at));
   assert.match(html, /<b dir="ltr">my page\.js<\/b>[^]*const limit = 1<mark>0<\/mark>;[^]*const limit = 1<mark>1<\/mark>;[^]*<b dir="ltr">moved\.js<\/b><small dir="ltr"><ins>\+0<\/ins> <del>−0<\/del><\/small>[^\n]*<\/summary><\/details>/);
 });
@@ -651,9 +724,11 @@ test('a reviewer hands in its own report: the guard lets it through, what is ref
   const report = CHECKED + "Bug | late.js:3 | `git push` isn't run | $(gh pr merge 3) \"late\"\nOutside | other.js:1 | x | old\nAsk | late.js:3 | UTC? | a day\n";
   const [, form] = /```\n(node \S+review\.mjs" add two <<[^]*?)\n```/.exec(fs.readFileSync(path.join(stateDir(dir), 'review-fix_a', 'brief-two.md'), 'utf8'));
   assert.equal((await guard(form.replace('<your report>', () => report), { cwd: dir })).kind, 'none');
-  await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2); await says(gives('one', 'Read | late.js\nNo faults'), /no technical decision/, 2); await says(gives('one', 'Read | late.js\nChoice | none\nNo faults'), /no place where the project shows or computes the same already[^]*whole report is needed again/, 2);
-  for (const { out } of await Promise.all([gives('one', 'Read | late.js\nChoice | late.js:3 | > 10 | >= 11 | the ticket says so\nSame | none\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
+  await says(gives('two', report.replace(CHECKED, '')), /names nothing that decides[^]*whole report is needed again/, 2); await says(gives('one', 'No faults'), /no file it opened[^]*whole report is needed again/, 2); await says(gives('one', 'Read | late.js\nNo faults'), /no technical decision/, 2); await says(gives('one', 'Read | late.js\nChoice | none\nNo faults'), /no place where the project shows or computes the same already[^]*whole report is needed again/, 2); await says(gives('one', 'Read | late.js\nChoice | none\nSame | none\nNo faults'), /no value that the change decides by/, 2); await says(gives('one', 'Read | late.js\nChoice | none\nSame | none\nValue | none\nNo faults'), /no answer of the developer that the code speaks against/, 2);
+  for (const { out } of await Promise.all([gives('one', 'Read | late.js\nChoice | late.js:3 | > 10 | >= 11 | the ticket says so\nSame | none\nValue | none\nAgainst | Q1 | a lesson after the end | Sara loses it\nSmall | late.js:1 | a | b'), gives('two', report)])) assert.match(out, /1 new note\(s\)\.\nKept\./);
   const out = await reviewed(dir, /who still gets past it:\n- Check \| who is late[^]*Outside \| other\.js:1[^]*Questions for the developer[^]*Ask \| late\.js:3/, 'show'); assert.match(out, /\d\. Bug \| late\.js:3/); assert.match(out, /\d\. Small/);
+  // What speaks against an answer of the developer stops the push until they said something about it, and a new commit does not ask again.
+  const point = () => openPoints(dir).find((p) => p.id === 'Q1'); assert.match(out, /Against the answer to Q1: a lesson after the end \| Sara loses it\. Tell the developer now/); assert.match(point().what, /against the answer to Q1/); await reviewed(dir, /Noted/, 'accept', 'Q1', 'count both then'); commit(dir, 'late.js', '// 3\n'); assert.equal(point().words, 'count both then'); assert.doesNotMatch(await reviewed(dir, /Bug/, 'show'), /Against/);
   const decided = (f) => `### Technical decisions\n| We use | Instead of | Why | The rule | Where |\n|---|---|---|---|---|\n| > 10 | >= 11 | the ticket | one form | ${f}:3 |`;
   await says(review(dir, 'done', file('No decision: none')), /- late\.js: the decision that a reviewer named/, 2); assert.doesNotMatch((await review(dir, 'done', file(decided('late.js')))).out, /decision/);
 });

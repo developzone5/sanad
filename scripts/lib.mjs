@@ -626,6 +626,14 @@ export function openPoints(cwd, heads) {
       );
     }
   }
+  for (const { ask, text, at, words } of review?.against ?? [])
+    points.push({
+      id: ask,
+      what: `a reviewer found something against the answer to ${ask}: ${text}`,
+      how: `tell the developer now what it means for their answer, then ${tool('review')} accept ${ask} "<their words>"`,
+      since: at,
+      words, // what they typed stands with the review, so it holds for the next commit too
+    });
   const gate = readJson(gateFile(cwd));
   if (gate && !gate.done)
     add(
