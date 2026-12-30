@@ -28,7 +28,7 @@ An invented example, from a library:
 
 > LIB-42: A reader may extend a loan once, by 7 days. Not when the book is already late.
 
-1. **The plan.** Sanad reads the ticket and your code. It gives you the link of a page to learn the task from: the problem with a small example, the way of the request through the code with its real lines explained, the solution and why it is this one, what you must decide, how to make the change by hand, and three rules to remember. What Sanad checks is folded away: the examples, the files, small decisions. A helper that does not know the code reads the page before you, and what it cannot answer goes into the page.
+1. **The plan.** Sanad reads the ticket and your code. It opens every picture, file and link of the ticket too, and asks you for one that it cannot open. Then it gives you the link of a page to learn the task from: who gets what today and after it; **every line of the ticket in its own words**, with the step that does it or the place where it works already; the cases that the ticket does not name; the way of the request through the code, where you guess the stop with the fault; the solution step by step, with what goes out and what comes in its place; and one technical decision, both ways in code with what each costs. A question is there only when neither the ticket nor your project answers it, and your reply writes itself. A tool refuses the plan while a line of the ticket, or a place that writes or shows a value, is missing in it. Then two helpers read it before you: one knows only the page, the other holds it against the ticket and the code.
    - E1: the book is due on the 10th, extended on the 10th. New date: the 17th.
    - E2: the same book, extended on the 11th. Refused, because it is late.
 2. **Your go.** You read, ask, and correct. Sanad waits, in a small task too, and no commit passes before your answer. For a big task the plan proposes several pull requests, one after the other. You decide, and "no split" is an answer too.
@@ -74,7 +74,7 @@ See that it works:
 claude plugin details sanad
 ```
 
-It shows `Sanad (sanad)` with its version, and four helpers: `reader`, `reviewer-one`, `reviewer-two` and `runner`. Every new session of Claude Code now uses Sanad. Nothing is added to your projects.
+It shows `Sanad (sanad)` with its version, and five helpers: `reader`, `judge`, `reviewer-one`, `reviewer-two` and `runner`. Every new session of Claude Code now uses Sanad. Nothing is added to your projects.
 
 ## Your first task
 
@@ -230,7 +230,11 @@ Sanad writes the page in the language you write in. You want another one, or a s
 git config --global sanad.language "Simple Arabic, short sentences"
 ```
 
-The terminal stays in short English.
+The terminal stays in short English. Claude Code also shows each command that runs. To see only the answers, type `/tui fullscreen` once, which starts the session anew, then `/focus`.
+
+### A pull request of a colleague
+
+Write `review` and its number or link. Two reviewers read it, each on their own, and you get a page in the look of the plan: whether it can be merged and why, each earlier comment with its translation and whether it is solved, each fault with the wrong code and the right one, and one comment in English, ready to post. Small notes are folded.
 
 ### A technical plan for two sides
 
@@ -414,7 +418,7 @@ Only the owner raises a size limit in `tests/limits.test.mjs`.
 
 > المهمة 42: يستطيع القارئ أن يمدّد الإعارة مرة واحدة، 7 أيام. ولا يستطيع إذا تأخر الكتاب.
 
-1. **الخطة.** يقرأ سند المهمة والكود، ثم يعطيك رابط صفحة تتعلم منها المهمة: المشكلة مع مثال صغير، ورحلة الطلب في الكود بأسطره الحقيقية مع شرحها، والحل وسبب اختياره، وما تقرره أنت، وكيف تطبق التعديل بنفسك، وثلاث قواعد للخلاصة. وفحص سند مطوي في الآخر: التجارب والملفات والقرارات الصغيرة. ويقرأ الصفحة قبلك مساعد لا يعرف الكود، وما لا يجد جوابه فيها يُضاف إليها.
+1. **الخطة.** يقرأ سند المهمة والكود، ويفتح كل صورة وملف ورابط فيها، ويطلب منك ما لا يقدر على فتحه. ثم يعطيك رابط صفحة تتعلم منها المهمة: ماذا يصل كل شخص اليوم وبعد الحل، و**كل سطر في المهمة بنصه** ومعه الخطوة التي تنفذه أو مكانه الموجود اليوم، والحالات التي لم تذكرها المهمة، وطريق الطلب في الكود لتخمّن أين الخطأ، والحل خطوة خطوة: ما انحذف وما جاء بداله، وقرار تقني واحد بالطريقتين في الكود وتكلفة كل واحدة. ولا يسألك إلا إذا سكتت المهمة وسكت مشروعك، وردك يُكتب وحده. وترفض أداة سند الخطة إذا نقص منها سطر من المهمة، أو مكان يكتب قيمة أو يعرضها. ثم يقرؤها قبلك مساعدان: واحد لا يعرف إلا الصفحة، وواحد يقارنها بالمهمة والكود.
    - المثال الأول: موعد الكتاب يوم 10، والتمديد يوم 10. الموعد الجديد يوم 17.
    - المثال الثاني: الكتاب نفسه، والتمديد يوم 11. يُرفض، لأنه متأخر.
 2. **موافقتك.** تقرأ وتسأل وتصحّح، وسند ينتظر، حتى في المهمة الصغيرة، ولا يحفظ أي تعديل في Git قبل ردك. والمهمة الكبيرة تقترح خطتها عدة طلبات دمج، واحدًا بعد الآخر. القرار لك، ولك أن ترفض التقسيم.
@@ -475,12 +479,12 @@ claude plugin details sanad
 
 </div>
 
-يظهر اسم سند وإصداره وأربعة مساعدين:
+يظهر اسم سند وإصداره وخمسة مساعدين:
 
 <div dir="ltr" markdown="1">
 
 ```text
-reader, reviewer-one, reviewer-two, runner
+reader, judge, reviewer-one, reviewer-two, runner
 ```
 
 </div>
@@ -743,6 +747,10 @@ git config --global sanad.language "Simple Arabic, short sentences"
 </div>
 
 وتبقى نافذة الأوامر بإنجليزية قصيرة.
+
+### طلب دمج من زميل
+
+اكتب `review` مع رقم الطلب أو رابطه. يقرؤه مراجعان، كل واحد وحده، وتأتيك صفحة بنفس شكل الخطة: هل يُدمج ولماذا، وكل تعليق سابق مع ترجمته وهل انحل، وكل خطأ بالكود الخاطئ والصحيح، وتعليق واحد بالإنجليزي جاهز للنشر. والملاحظات الصغيرة مطوية.
 
 ### خطة تقنية لطرفين
 

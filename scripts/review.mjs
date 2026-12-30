@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
-const USAGE = `plan <file> [<file with the ticket and the developer's words>] | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
-tech [<file with a technical plan>, else its form is printed] | read [<file with the answers of the reader>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
-answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
+const USAGE = `ticket <file with the ticket and the developer's words, else its form is printed> | plan <file, else the form is printed> | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
+tech [<file with a technical plan>, else its form is printed] | read|judge [<file with the answers of that helper>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
+answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|Q1|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { changedSince, isCode, isTest, planFor, PROSE, sameKind } from './check.mjs';
-import { cellsOf, explained, isArabic, pageOf, partOf } from './html.mjs';
+import { isPicture, readPlan, readReview, ticketOf, withWords } from './form.mjs';
+import { cellsOf, isArabic, pageOf } from './html.mjs';
 import * as lib from './lib.mjs';
 import { claim } from './room.mjs';
 import { stamp, timePart } from './time.mjs';
@@ -55,10 +56,10 @@ const keep = (text, to) => {
   fs.writeFileSync(to, text + '\n');
 };
 /** The page of a text in our folder. Gives its link. */
-const writePage = (name, text, ...pictures) => {
+const writePage = (name, text, how = {}) => {
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(`${folder}/${name}.md`, text + '\n');
-  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, name === 'tech', ...pictures));
+  fs.writeFileSync(`${folder}/${name}.html`, pageOf(text, { isTech: name === 'tech', ticket: ticketOf(textOf(ticketFile)), ...how }));
   return pathToFileURL(`${folder}/${name}.html`).href;
 };
 const promptOf = (name) => textOf(`${lib.ROOT}/agents/reviewer-${name}.md`).replace(/^---[^]*?\n---\s+/, '');
@@ -257,7 +258,8 @@ function add(who, from) {
     known = new Set(later ? [...review.notes.map((n) => n.text), ...review.outside].map(plain) : []),
     fresh = (type) => lines.filter((l) => type.test(l) && !known.has(plain(l)));
   const found = fresh(/^(?:Blocker|Bug|Small)\W*\|/i),
-    outside = fresh(/^(?:Outside|Ask)\W*\|/i); // both only go to the developer
+    outside = fresh(/^(?:Outside|Ask)\W*\|/i), // both only go to the developer
+    against = fresh(/^Against\W*\|\s*Q\d/i).map((l) => /(Q\d+)[\s|]*(.*)$/i.exec(l));
   const said = lines.map((l) => /^(Closed|Open)\W+(\d+)\b\W*(.*)$/i.exec(l)).filter(Boolean),
     verdicts = new Map(said.map((m) => [Number(m[2]), m]));
   const asked = who === 'again' ? review.notes.filter((n) => !n.closed && n.answer) : [],
@@ -274,6 +276,10 @@ function add(who, from) {
   for (const [word, what] of [
     ['Choice', 'technical decision (`Choice | <file>:<line> | ...`'],
     ['Same', 'place where the project shows or computes the same already (`Same | <what> | <file>:<line> | ...`'],
+    ['Value', 'value that the change decides by (`Value | <name> | <who writes it, and when> | <who shows it>`'],
+    ...(!pr && readPlan(textOf(planFile)).questions.length
+      ? [['Against', 'answer of the developer that the code speaks against (`Against | Q1 | <what> | <who loses what>`']]
+      : []),
   ])
     if (!later && who === 'one' && !from && !has(lines, word)) fail(`${name} names no ${what}, or \`${word} | none\`). ${WHOLE}`);
   for (const n of asked) {
@@ -285,6 +291,7 @@ function add(who, from) {
     now = Date.now();
   review.notes.push(...found.map((text, i) => ({ id: last + 1 + i, text, late: who === 'again', at: now })));
   review.outside.push(...outside);
+  review.against = [...(review.against ?? []), ...against.map(([, ask, text]) => ({ ask, text, at: now }))];
   review.waiting = review.waiting.filter((w) => w !== name);
   if (later) fs.appendFileSync(place('report', who), text + '\n');
   else review.reads.push({ who, ...review.asked, at: now });
@@ -302,15 +309,20 @@ function show() {
     [questions, outside] = [true, false].map((ask) => (review?.outside ?? []).filter((l) => /^Ask/i.test(l) === ask));
   const { gaps, planned, done } = readJson(gateFile) ?? {},
     waits = !pr && !review && planned && !done;
-  if (waits && !gaps) return say('The plan has no reader yet. ' + READER);
+  if (waits && !gaps) return say(`The plan is not read yet. Now, ${READERS(readJson(gateFile))}`);
   if (waits && gaps.length)
-    return say(`The reader could not answer all. Put each answer into its place in the plan, and keep it again:\n- ${gaps.join('\n- ')}`);
+    return say(`Not all is right yet. Correct each in its place in the plan, and keep it again:\n- ${gaps.join('\n- ')}`);
   if (!pr) say(textOf(planFile) ? 'The plan of this branch: ' + planPlaces : 'No plan is kept for this branch yet.');
   if (waits) return say(give());
   const checks = !review || review.reads.some((r) => r.who === 'again') ? [] : named('Check');
   if (checks.length) say('What decides, and who still gets past it:\n- ' + checks.join('\n- '));
   for (const n of open)
     say(`${n.id}. ${n.text}${n.answer ? '\n   answered: ' + n.answer : ''}${n.reply ? '\n   the reviewer keeps it open: ' + n.reply : ''}`);
+  for (const { ask, text, words } of review?.against ?? [])
+    if (!words)
+      say(
+        `Against the answer to ${ask}: ${text}. Tell the developer now, before you go on. Their words go in with: ${me} accept ${ask} "<their words>"`,
+      );
   if (outside.length) say('Older than this change or outside the ticket. Do not fix it, tell the developer:\n- ' + outside.join('\n- '));
   if (questions.length) say('Questions for the developer. They stop nothing:\n- ' + questions.join('\n- '));
   if (pr) return;
@@ -383,10 +395,10 @@ function brief(ticketOfPr) {
     const change = first === commit ? 'Nothing changed since the first read.' : diffText(first, commit);
     return hand([['again', 'one']], task + change, commit, how + about);
   }
-  if (!plan) fail(`keep the plan first: ${me} plan <file> <file with the ticket and the developer's words>`);
-  const { grown, notes = [], outside = [] } = review ?? {};
+  if (!plan) fail(`keep the plan first: ${me} ticket <file>, then ${me} plan <file>`);
+  const { grown, notes = [], outside = [], against = [] } = review ?? {};
   if (review?.reads.length && !grown) fail(`${lib.branchOf(top)} was read already; the next read is: ${me} brief --again`);
-  review = grown ? { ...fresh, notes, outside } : fresh;
+  review = grown ? { ...fresh, notes, outside, against } : fresh;
   const change = `${task}${grown ? 'The task grew. What was there before is read already: read only what is new, and how the two work together.\n\n' : ''}${diffText(grown ?? shared.sha, commit)}`;
   if (!args.includes('--small')) return hand(both, change, commit, LATER + about);
   const migration = changedSince(top, shared.sha).find((f) => /\.sql$|(^|\/)migrations?\//i.test(f));
@@ -422,7 +434,11 @@ function accept(id, words) {
   const point = lib.openPoints(top).find((p) => p.id === id),
     record = lib.acceptFile(top, lib.treeOf(top));
   if (!point || !words?.trim()) fail('give the name of an open point (see show) and the words the developer typed');
-  lib.writeJson(record, { ...readJson(record), [id]: { what: point.what, words: words.trim() } });
+  const against = review?.against?.find((it) => it.ask === id);
+  if (against) {
+    against.words = words.trim();
+    save();
+  } else lib.writeJson(record, { ...readJson(record), [id]: { what: point.what, words: words.trim() } });
   say('Noted for exactly this code. The guard looks for these words in what the developer typed.');
 }
 
@@ -443,154 +459,133 @@ const unreadable = (text) =>
   });
 const READABLE = ': the result says only what the code answers. Tell in words what somebody sees: "the form stays empty (200, null)"';
 
-/** Four words or more, and no name from the code. */
-const isSentence = (line) =>
-  !/^\s*(?:[|#✘]|\W*No link:)|`|\]\(|https?:/i.test(line) && line.match(/\p{L}[\p{L}\p{M}\p{N}'’-]*/gu)?.length > 3;
-/** The blocks of code in these lines, each with its place, the line above it. */
-const codeIn = (lines) =>
-  [...lines.join('\n').matchAll(/(?:^[ \t]*`([^`\n]+: )?([^`\n]+):(\d+)(?:-\d+)?`\s*?\n\s*)?^[ \t]*```[^\n]*\n([^]*?)^[ \t]*```/gm)].map(
-    ([, away, name, from, code]) => ({
-      away,
-      name,
-      from,
-      code: code.split('\n').filter((line) => /[\p{L}\p{N}]/u.test(line)),
-    }),
-  );
-/** What the page shows as code, and the shared branch does not have there. */
-function invented({ name, from, away, code }, arabic) {
-  if (!name || away) return []; // another project
-  const { sha } = lib.baseOf(top),
+/** What the shared branch holds, for the checks of a plan. */
+/** `commit`: what counts is there, such as the head of a pull request. Else the shared branch, with the files of this one. */
+function repoOf(commit) {
+  const sha = commit ?? lib.baseOf(top).sha,
+    all = list(['ls-tree', '-r', '--name-only', sha]),
+    ofTests = testSide(all),
+    known = new Map(),
     bare = (text) => text.replace(/\s+/g, ''),
-    texts = list(['ls-tree', '-r', '--name-only', sha])
-      .filter((f) => ('/' + f).endsWith('/' + name))
-      .map((f) => git(top, ['show', `${sha}:${f}`]).split('\n'))
-      .map((all) => bare(all.slice(Math.max(0, from - 5)).join('\n'))),
-    gone = code
-      .filter((line) => !/^\s*\+/.test(line))
-      .map((line) => explained(line.replace(/^\s*-\s/, ''), arabic).code.trim())
-      .filter((line) => !texts.some((text) => line.split(/\.{3}|…/).every((it) => text.includes(bare(it)))));
-  return gone.slice(0, 3).map((line) => `${name}:${from} does not have this code, copy it as it is: ${line.slice(0, 80)}`);
+    /** The lines of each file whose path ends so. A file that only this branch has counts too. */
+    of = (name) => {
+      const mine = () => lib.attempt(() => [fs.readFileSync(path.join(top, name), 'utf8')], []),
+        those = all.filter((f) => ('/' + f).endsWith('/' + name)).map((f) => git(top, ['show', `${sha}:${f}`]));
+      if (!known.has(name))
+        known.set(
+          name,
+          (those.length || commit ? those : mine()).map((text) => text.split(/\r?\n/)),
+        );
+      return known.get(name);
+    },
+    isProduct = (f) => !PROSE.test(f) && !MADE.test(f) && !TEXTS.test(f) && !ofTests(f) && !/migrations?\//i.test(f);
+  return {
+    length: (name) => Math.max(0, ...of(name).map((lines) => lines.length)),
+    /** The lines of this block that the file does not have there, but for the new ones. */
+    invented({ name, from, rows }) {
+      const texts = of(name).map((lines) => bare(lines.slice(Math.max(0, from - 5)).join('\n')));
+      return rows.filter(
+        ({ sign, code }) =>
+          sign !== '+' && !code.every((line) => texts.some((text) => line.split(/\.{3}|…/).every((it) => text.includes(bare(it))))),
+      );
+    },
+    /** Is there a function with this name in the product already? */
+    defines(name) {
+      const declares = new RegExp(
+        `\\b(?:function|def|func|fn|fun|static|public|private|protected|internal|async|const|export)\\b[^=;(]*\\b${name}\\s*(?:<[^>]*>)?\\s*[(=]`,
+      );
+      return tryGit(top, ['grep', '-I', '-n', '-w', '-F', '-e', name, sha])
+        .split(/\r?\n/)
+        .some((line) => isProduct(line.split(':')[1] ?? '') && declares.test(line));
+    },
+    /** The product files that write a value with this name, and the pages that show it. */
+    uses(name) {
+      const word = /[\w$]+$/.exec(name)?.[0];
+      if (!word) return {};
+      const writes = new RegExp(`\\b${word}\\s*=(?![=>])|(?<![=!<>])=\\s*${word}\\.\\w|\\.${word}\\s*,|,\\s*${word}\\.\\w`),
+        // `Name = row.Name,` only hands it on.
+        handsOn = new RegExp(`^\\s*${word}\\s*[=:]\\s*[\\w.!?()]*\\.${word}\\s*,?\\s*$`),
+        found = tryGit(top, ['grep', '-I', '-n', '-i', '-w', '-F', '-e', word, sha])
+          .split(/\r?\n/)
+          .map((line) => /^[^:]*:([^:]+):\d+:(.*)$/.exec(line))
+          .filter((it) => it && isProduct(it[1])),
+        files = (fits) => [...new Set(found.filter(([, f, line]) => fits(f, line)).map(([, f]) => f))];
+      return { write: files((_, line) => writes.test(line) && !handsOn.test(line)), show: files((f) => PAGE.test(f)) };
+    },
+  };
 }
-const SAME_CAUSE = /^\W*(?:Same cause|نفس السبب)[^:|]*:.*\p{L}{2}/iu;
-/** All that a plan lacks. The signs say what a line is, so it holds in every language. */
-function lacksOf(text) {
-  const lines = text.split(/\r?\n/),
-    arabic = isArabic(text),
-    parts = [1, 2, 3, 4, 5, 6, 7].map((n) => partOf(lines, n) ?? []),
-    absent = parts.flatMap((part, i) => (part.length || i === 3 ? [] : [i + 1])),
-    faults = absent.length ? [`it has no part ${absent.join(', ')}. Each is a heading with its number: \`## 1.\``] : [],
-    need = (n, fits, what) => parts[n - 1].length && !fits && faults.push(`part ${n} lacks ${what}`),
-    some = (n, test) => parts[n - 1].some((line) => test.test(line)),
-    rowsOf = (n) => parts[n - 1].filter((line) => /^\s*\|.*[\p{L}\p{N}]/u.test(line)).map(cellsOf);
-  const moments = rowsOf(1).map(String);
-  need(1, some(1, /\]\(https?:\/\/|^\W*No link:.*\p{L}{2}/iu), 'the link of the ticket, or the line No link: <why>');
-  need(1, some(1, /^\s*\|[\s*]*(?:Side|الجهة)[\s*]*\|.*\p{L}{2}/iu), 'the row | Side | what changes, and what stays | (الجهة)');
-  need(
-    1,
-    parts[0].some((line) => SAME_CAUSE.test(line)),
-    'the line **Same cause elsewhere:** <each other place, and that it is in this task>, or none and what was searched (نفس السبب في مكان ثاني:)',
-  );
-  need(
-    1,
-    parts[0].slice(1).some((line) => isSentence(line) && !SAME_CAUSE.test(line)),
-    'the problem: a plain sentence without a name from the code',
-  );
-  need(
-    1,
-    moments.pop()?.includes('✔') && moments.some((row) => row.includes('✘')),
-    'the small example: a row for each moment, `✘` before what is wrong, `✔` in the last row',
-  );
-  need(1, some(1, /^\W{0,3}✘.*\p{L}{2}/u), 'the cause: a line that begins with ✘');
-  const way = parts[1],
-    stops = way.flatMap((line, i) => (/^\d+[.)]\s/.test(line) ? [i] : [])),
-    bare = stops.filter(
-      (from, i) =>
-        !/^\S+\s+(?:✘\s*)?\*\*.+?\*\*\s*\S/u.test(way[from]) ||
-        (stops[i + 1] && !codeIn(way.slice(from, stops[i + 1])).some((it) => it.name)),
+/** A file that puts something before the eyes of a user. */
+const PAGE = /\.(?:tsx|jsx|vue|svelte|razor|cshtml|aspx|ascx|html|erb|twig|blade\.php)$/i;
+
+/** Keeps the ticket, and gives each of its lines a number: the plan answers each one. */
+function ticket(from) {
+  if (!from)
+    return say(
+      `The file, word for word, nothing left out:\n# <title>\n<the ticket as it stands there, with its headings as ## and its tables>\n\nAttachments: <name>, <name> (or none)\n\n## The developer's words\n<what they typed about it>`,
     );
-  need(
-    2,
-    !bare.length,
-    `at stop ${bare.map((i) => parseInt(way[i])).join(', ')} its **name** with what it does, or below it \`<file>:<line>\` and a block of code`,
-  );
-  need(
-    2,
-    stops.length > 1 && stops.length < 8 && stops.filter((i) => /^\S+\s+✘/u.test(way[i])).length === 1,
-    'its form: 2 to 7 numbered stops, and `✘` at exactly one',
-  );
-  need(2, some(2, /(?:The fault|الخطأ):/i), 'the wrong line, with the comment `The fault: ...` (الخطأ:)');
-  const shown = [1, 2, 4].flatMap((i) => codeIn(parts[i])),
-    changes = (n) => codeIn(parts[n - 1]).filter(({ name, code }) => name && code.some((line) => /^\s*[+-]\s/.test(line))).length,
-    silent = shown.flatMap(({ code }) => code).filter((line) => !explained(line, arabic).why);
-  if (silent.length)
-    faults.push(`${silent.length} line(s) of code end without an explanation in the language of the page. First: ${silent[0].trim()}`);
-  faults.push(...shown.flatMap((it) => invented(it, arabic)));
-  const told = shown.flatMap(({ code }) => code).map((line) => explained(line, arabic)),
-    names = new Set(told.flatMap(({ code }) => code.match(/[a-z_]\w{2,}/gi) ?? [])),
-    prose = parts
-      .slice(0, 6)
-      .flat()
-      .join('\n')
-      .replace(/```[^]*?```|`[^`\n]*`/g, ''),
-    mixed = new Set([prose, ...told.map(({ why }) => why)].join(' ').match(/[a-z_]\w{2,}/gi)).intersection(names);
-  if (arabic && mixed.size)
-    faults.push(`names of the code in Arabic sentences: ${[...mixed].join(', ')}. Say what happens, as a person sees it`);
-  const answers = rowsOf(3)
-    .filter((cells) => cells.length === 2 && isFull(cells))
-    .map(String);
-  need(
-    3,
-    some(3, /^\W*(?:Why|ليش|لماذا)[^:|]*:.*\p{L}{2}/iu) && some(3, /^\W*(?:How|كيف)[^:|]*:.*\p{L}{2}/iu),
-    'the two lines: **Why it went wrong:** (ليش صار), **How it is solved:** (كيف انحل)',
-  );
-  need(3, decisionsIn(parts[2].join('\n')), 'the heading ' + DECISION_FORM);
-  need(3, changes(3), 'the change: `<file>:<line>`, and a block with + before each new line');
-  need(
-    3,
-    answers.length > 2 &&
-      [/^[^,]*(?:price|ثمن)/i, /^[^,]*(?:stays|يبقى)/i, /^[^,]*(?:\bnot\b|ليش م|لماذا ل)/i].every((word) =>
-        answers.some((it) => word.test(it)),
-      ),
-    'the table of answers: why not the solution a developer thinks of first (ليش مو), its price (ثمن الحل), what stays (ما الذي يبقى)',
-  );
-  const questions = parts[3].flatMap((line, i) => (/^###\s/.test(line) ? [i] : []));
-  need(4, questions.length, 'a question: ### Q1 <the question>. Nothing to decide? Leave the part out');
-  for (const [i, from] of questions.entries()) {
-    const own = parts[3].slice(from + 1, questions[i + 1]),
-      gone = [...'★✔✘§'].filter((sign) => !own.some((line) => new RegExp(`^\\W{0,5}${sign}.*[\\p{L}\\p{N}]`, 'u').test(line)));
-    need(4, !gone.length, `below "${parts[3][from].slice(4, 60)}" the line ${gone.join(', ')}`);
+  const text = given(from),
+    { units, hasFiles } = ticketOf(text);
+  if (!hasFiles) fail('the line `Attachments: <name>, <name>` is missing below the ticket. It has none? Attachments: none');
+  if (!units.length) fail('the ticket has no line. No ticket? Then what the developer asked for, word for word');
+  keep(text, ticketFile);
+  say(`Kept: ${ticketFile}\nEach line has a number. Part 2 of the plan has a row for each, with its translation`);
+  let section;
+  for (const unit of units) {
+    if (unit.section !== section) say(`### ${(section = unit.section) || '(no heading)'}`);
+    const todo = unit.file
+      ? ` [${isPicture(unit.text) ? 'picture: download it and LOOK at it' : 'file: open it'}]`
+      : unit.link
+        ? ' [link: open it]'
+        : '';
+    say(`T${unit.id} ${unit.text.split('\n')[0].slice(0, 110)}${unit.text.includes('\n') ? ' ...' : ''}${todo}`);
   }
-  const steps = [/^\d+[.)]\s+\*\*/, /^\s*✔.*\p{L}{2}/u].map((test) => parts[4].filter((line) => test.test(line)).length);
-  need(
-    5,
-    steps[0] && steps.every((n) => n === changes(5)),
-    'its form: numbered steps, each with **what to do**, a change as in part 3, and `✔` what appears',
-  );
-  need(6, parts[5].filter((line) => /^\d+[.)]\s+\S/.test(line)).length === 3, 'its form: three numbered lines');
-  const codes = unreadable(parts[6].join('\n'));
-  return codes.length ? [...faults, codes.join(', ') + READABLE] : faults;
+  if (units.some((unit) => unit.file || unit.link))
+    say(
+      'A picture or a file cannot be opened? Ask the developer for it now, before the plan. What it shows is never guessed. A recording whose content the ticket tells in words: Told in T4-T6.',
+    );
 }
 
-const READER = `Start the helper sanad:reader in the background with this message: "Read ${planFile} and nothing else. Hand in with: ${me} read". Then run: ${me} show`,
+const HELPERS = { read: 'reader', judge: 'judge' },
+  startOf = (what) =>
+    `Start the helper sanad:${HELPERS[what]} in the background with this message: "Read ${planFile}${what === 'judge' ? ` and ${ticketFile}` : ' and nothing else'}. Hand in with: ${me} ${what}"`,
+  /** Which of the two who read the plan first have not handed in. */
+  unheard = (gate) => Object.keys(HELPERS).filter((what) => !gate?.heard?.[what]),
+  READERS = (gate) => `in one message: ${unheard(gate).map(startOf).join('; ')}. When both are back run: ${me} show`,
   /** Who saw the fault in the app understands the plan. So that comes first. */
   give = () => {
     const { tree, links } = readJson(lib.openedFile(top)) ?? {},
       seen = tree === lib.treeOf(top) && links?.join(' ');
     return `Now end your turn with: ${seen ? `**See it first**: ${seen}, the login, the clicks, the fault they see there` : '**See it first**, as soon as the runner opened the page of the fault'}; then this link, the short version, your questions. No commit passes before they answer`;
   };
-function plan(from, ticket) {
-  const text = given(from),
-    { gaps, planned } = readJson(gateFile) ?? {},
+function plan(from) {
+  if (!from) return say(textOf(lib.ROOT + '/plan.md'));
+  if (!textOf(ticketFile)) fail(`the ticket comes first: ${me} ticket <file>. It gives each line its number`);
+  const dir = path.dirname(path.resolve(from)),
+    // The helpers look at the pictures too, from another folder.
+    text = given(from).replace(
+      /(!\[[^\]]*\]\()((?!https?:)[^()]+(?:\([^()]*\)[^()]*)*)\)/g,
+      (_, name, file) => `${name}${path.resolve(dir, file)})`,
+    ),
+    gone = [...text.matchAll(/!\[[^\]]*\]\(((?!https?:)[^()]+(?:\([^()]*\)[^()]*)*)\)/g)].map((m) => m[1]).filter((f) => !fs.existsSync(f)),
+    told = ticketOf(textOf(ticketFile)),
+    { gaps, heard, planned } = readJson(gateFile) ?? {},
+    read = readPlan(text, { ticket: told, repo: repoOf() }),
+    /** The questions that the ticket or the project answers already, as the judge found. */
+    answered = (gaps ?? []).flatMap((gap) => /^Q\d+\s*\|\s*answered\s*\|\s*([^|]*?)\s*\|/i.exec(gap)?.[1] ?? []),
     /** The table of a split: each row begins with the number of its part. */
     parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
     faults = [
       LOCAL.test(text) && 'it holds a local address. Take it out',
-      !examples(text).includes('E1') && 'its examples have no number. Begin each row of their table with E1, E2 and so on',
-      gaps?.length && text === textOf(planFile) && 'nothing changed, and the reader could not answer: ' + gaps.join('; '),
-      ...lacksOf(text),
+      !examples(text).includes('E1') && 'part 8 has no examples: | E1 | who did what, with real values | what must appear |',
+      unreadable(text).length && unreadable(text).join(', ') + READABLE,
+      ...answered
+        .filter((ask) => read.questions.some((q) => ask && (q.ask.includes(ask) || ask.includes(q.ask))))
+        .map((ask) => 'the ticket or the project answers this question already, take it out: ' + ask),
+      gaps?.length && withWords(text, told) === textOf(planFile) && 'nothing changed, and there is still open: ' + gaps.join('; '),
+      gone.length && 'these pictures are not there: ' + gone.join(', '),
+      ...read.faults,
     ].filter(Boolean);
   if (faults.length) fail('the plan is not kept:\n- ' + faults.join('\n- '));
-  if (ticket) keep(given(ticket), ticketFile);
   // The task grew after its last read: what is new gets two reads of its own, and the notes stay.
   const last = review?.reads.at(-1),
     rows = (of) =>
@@ -611,16 +606,18 @@ function plan(from, ticket) {
   // One reader reads it once. Then the guard waits for the developer. A plan they changed needs neither.
   lib.writeJson(gateFile, {
     done: false,
-    pictures: path.dirname(path.resolve(from)),
+    pictures: dir,
     parts,
     planned: gaps && !gaps.length ? planned : Date.now(),
+    heard: gaps && heard,
     gaps: gaps && [],
   });
-  writePage('plan', text, path.dirname(from));
+  for (const it of read.wide) say(it);
+  writePage('plan', withWords(text, told), { folders: [dir] });
   say(
     gaps
       ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}`
-      : `Kept: ${planFile}\nThe developer hears nothing of it yet, no question either: first ${READER}`,
+      : `Kept: ${planFile}\nThe developer hears nothing of it yet, no question either: first, ${READERS()}`,
   );
 }
 /** The technical plan: on it both sides agree before they build. */
@@ -654,16 +651,38 @@ function tech(from) {
   if (faults.length) fail('the technical plan is not kept:\n- ' + faults.join('\n- '));
   say(`Kept: ${writePage('tech', text)}`);
 }
-/** Takes in the answers of the reader. */
-function read(from) {
+/** Takes in the answers of the reader, who knows only the page, or of the judge, who holds it against the ticket and the code. */
+function hear(what, from) {
   const lines = linesOf(from ? given(from) : textOf(0)),
-    silent = [1, 2, 3, 4, 5, 6, 7].filter((n) => !lines.some((l) => new RegExp(`^${n}\\s*\\|.*\\p{L}{2}`, 'u').test(l)));
+    { cases, questions } = readPlan(textOf(planFile)),
+    wanted =
+      what === 'read'
+        ? ['1', '2', '3', '4', '5', '6']
+        : ['Lines', 'Values', ...questions.map((q) => 'Q' + q.id), ...cases.map((it) => it.id)],
+    silent = wanted.filter((it) => !lines.some((l) => new RegExp(`^${it}\\s*\\|.*\\p{L}{2}`, 'iu').test(l)));
   if (silent.length)
-    fail(`question ${silent.join(', ')} has no answer: ${silent[0]} | <the answer, or missing: what the page does not say>`);
-  const gaps = lines.filter((l) => /^\w+\s*\|\s*missing\b|^word\s*\|/i.test(l));
-  lib.writeJson(gateFile, { ...readJson(gateFile), gaps, planned: Date.now() });
+    fail(
+      `${silent.join(', ')} has no answer: ${silent[0]} | ${what === 'read' ? '<the answer, or missing: what the page does not say>' : 'fine | <what you looked at>, or what is wrong, as your page says'}`,
+    );
+  const gate = readJson(gateFile),
+    heard = {
+      ...gate?.heard,
+      [what]: lines
+        .filter((l) => /^\w+\s*\|\s*(?:missing|answered)\b|^word\s*\|/i.test(l))
+        // The question itself goes with it, so that it cannot come back.
+        .map((l) =>
+          l.replace(/^Q(\d+)\s*\|\s*answered\s*\|/i, (_, id) => `Q${id} | answered | ${questions.find((q) => q.id === Number(id))?.ask} |`),
+        ),
+    };
+  lib.writeJson(gateFile, {
+    ...gate,
+    heard,
+    ...(!unheard({ heard }).length && { gaps: Object.values(heard).flat(), planned: Date.now() }),
+  });
   say('Kept. Answer with one line.');
 }
+const read = (from) => hear('read', from),
+  judge = (from) => hear('judge', from);
 
 /** What the branch changed: its product files with their lines, and those that need only a name. */
 function codeOfBranch() {
@@ -723,7 +742,7 @@ function done(from) {
     { links = [], accounts = [], pages = [] } = opened?.tree === tree ? opened : {};
   if (!kept) fail('no plan is kept for this branch');
   const all = lib.openPoints(top),
-    points = all.filter((p) => !/^(?:done|one)$/.test(p.id) && accepted[p.id]?.what !== p.what), // the commits become one after this
+    points = all.filter((p) => !/^(?:done|one)$/.test(p.id) && !p.words && accepted[p.id]?.what !== p.what), // the commits become one after this
     read = all.some((p) => p.id === 'read') || review.alone || review.reads.some((r) => r.who === 'again'),
     rows = part.split('\n').map(cellsOf).filter(isFull),
     solved = rows.filter((c) => c.length > 4 && /^[\d\s,،]+$/.test(c[0]) && /[A-Za-z_]\d*:\d/.test(c.join())),
@@ -745,7 +764,7 @@ function done(from) {
     ...points.map((p) => `${p.what}. Do: ${p.how}`),
     ...(read ? [] : [`the second read. Do: ${me} brief --again`]),
     ...lacks(
-      [...new Set(examples(kept))],
+      [...new Set(examples(kept))].sort((a, b) => a.slice(1) - b.slice(1)),
       (e) => tried.includes(e),
       ': | E1 | ✔ what was seen |, or ✘ what went wrong, or why nobody tried it',
     ),
@@ -783,8 +802,10 @@ function done(from) {
   if (missing.length) fail('the hand-over is not complete. Missing:\n- ' + missing.join('\n- '));
   const [, title, rest] = /^(#.*\n)?([^]*)$/.exec(kept);
   const time = timePart(top, isArabic(kept)),
-    planned = rest.replace(DECISIONS, ''); // the part above holds them all now
-  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${planned}`.trim(), path.dirname(from), gate.pictures ?? folder);
+    planned = rest;
+  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${planned}`.trim(), {
+    folders: [path.dirname(from), gate.pictures ?? folder],
+  });
   const back = planFor(top, [...code.product.keys()], { parts: null }).server; // in the order of the request
   lib.writeJson(gateFile, { ...gate, done: true, plan: kept, at: Date.now(), walk: explainedFiles.filter((f) => back.includes(f)) });
   say('The hand-over is complete.');
@@ -816,31 +837,99 @@ function walk(...seen) {
   );
 }
 
-/** Of a pull request: page and verdict. */
+/** What people wrote on the pull request, as GitHub has it. */
+function commentsOf() {
+  const asked = (...args) => {
+      const seen = spawnSync('gh', args, { cwd: top, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
+      if (seen.status !== 0)
+        fail(
+          'gh cannot read the comments: ' +
+            String(seen.stderr || seen.error)
+              .trim()
+              .split('\n')[0],
+        );
+      return seen.stdout;
+    },
+    { url, comments, reviews } = JSON.parse(asked('pr', 'view', pr, '--json', 'url,comments,reviews')),
+    lines = asked(
+      'api',
+      `repos/{owner}/{repo}/pulls/${pr}/comments`,
+      '--paginate',
+      '--jq',
+      '.[] | {who: .user.login, path, line, body} | @json',
+    );
+  const all = [
+    ...[...comments, ...reviews].map(({ author, body }) => ({ who: author?.login ?? '?', body })),
+    ...lines
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .map(({ path, line, ...it }) => ({ ...it, at: `${path}:${line ?? ''}` })),
+  ];
+  return { url, comments: all.filter((it) => /\p{L}/u.test(it.body ?? '')) };
+}
+/** Of a pull request: page and verdict. Without a file it prints the form, with all that the file has to answer. */
 function answerPage(from) {
   if (review?.waiting.length !== 0) fail('both reports come first');
   const stands = review.notes.filter((n) => !n.answer),
-    large = stands.filter((n) => !lib.isSmall(n)).map((n) => n.id),
-    table = (name, head, lines) =>
-      `## ${name}\n\n${lines.length ? [head, head.replace(/[^|]+/g, '---'), ...lines].map((line) => `| ${line} |`).join('\n') : 'None.'}`;
-  const text = [
-    `# Pull request ${pr}: ${review.title}`,
-    table(
-      'Notes',
-      'Number | Verdict | Grade | Where | Input | Wrong result',
-      review.notes.map((n) => `${n.id} | ${n.answer || 'stands'} | ${n.text}`),
-    ),
-    table('Questions, and what is older or outside the ticket', 'Kind | Where | What | Result', review.outside),
-    '## Comments of colleagues\n\n' + given(from),
-    table('What decides', 'Kind | What | Where | Who still gets past it', named('Check')),
-  ];
-  say(large.length ? 'Do not merge yet: note ' + large.join(', ') : 'Merge');
-  say(`${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text.join('\n\n'), path.dirname(from))}`);
+    large = stands.filter((n) => !lib.isSmall(n)),
+    small = review.notes.filter((n) => !large.includes(n)).map((n) => ({ ...n, id: String(n.id) })),
+    outside = review.outside.map((text, i) => ({ id: 'O' + (i + 1), text }));
+  if (!from) {
+    Object.assign(review, commentsOf());
+    save();
+    const part = (name, lines) => `\n${name}\n${lines.join('\n') || 'None: leave this part empty.'}`;
+    return say(
+      [
+        textOf(lib.ROOT + '/review.md').trim(),
+        part(
+          '=== Comments',
+          review.comments.map((it, i) => `C${i + 1} ${it.who}${it.at ? ' at ' + it.at : ''}:\n${it.body}\n`),
+        ),
+        part(
+          '=== Notes for part 3, each with its own heading',
+          large.map((n) => `${n.id}. ${n.text}`),
+        ),
+        part(
+          '=== Notes for part 4',
+          small.map((n) => `${n.id} | ${n.text}${n.answer ? ' | ' + n.answer : ''}`),
+        ),
+        part(
+          '=== For part 5',
+          outside.map((it) => `${it.id} | ${it.text}`),
+        ),
+      ].join('\n'),
+    );
+  }
+  if (!review.comments) fail(`first ${me} done --pr ${pr}: it prints the form, with the comments and the notes in it`);
+  const text = given(from),
+    read = readReview(text, {
+      comments: review.comments,
+      large: large.map((n) => n.id),
+      rest: [...small, ...outside].map((it) => it.id),
+      repo: repoOf(review.asked.commit),
+    });
+  if (read.faults.length) fail('the page is not made:\n- ' + read.faults.join('\n- '));
+  // A fault that a colleague named and that is still open stops it too, but for a small one.
+  const open = read.points.filter((it) => it.sign === '✘' && !/^(?:small|صغير)/i.test(it.how)).map((it) => it.id),
+    merge = !large.length && !open.length,
+    checks = named('Check').map((l) => `| ${l.replace(/^Check\W*\|/i, '')} |`);
+  say(merge ? 'Merge' : 'Do not merge yet: ' + [...large.map((n) => 'note ' + n.id), ...open].join(', '));
+  const shown = {
+    ...read,
+    merge,
+    small: small.map((n) => ({ ...n, says: read.small.get(n.id) })),
+    outside: outside.map((it) => ({ ...it, says: read.small.get(it.id) })),
+    checks: checks.length && ['| What | Where | Who still gets past it |', '|---|---|---|', ...checks].join('\n'),
+    name: `#${pr} ${review.title}`,
+    url: review.url,
+  };
+  say(`${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text, { review: shown })}`);
 }
 
 if (!pr && process.env.SANAD_THERE === undefined)
   process.on('exit', (code) => stamp(top, { tool: 'review', what: args[0] ?? '', from: began, to: Date.now(), code }));
-const commands = { plan, tech, read, brief, add, answer, accept, show, done, walk },
+const commands = { ticket, plan, tech, read, judge, brief, add, answer, accept, show, done, walk },
   [command, ...rest] = args;
 try {
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);
