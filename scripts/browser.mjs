@@ -184,7 +184,8 @@ export async function ready(ports, docs, tree, wanted = []) {
       others = [];
     if (door) others.push({ at: new URL(page.url()).pathname, text: await settled() }); // where the sign-in ends
     const lost = '/sanad-no-such-page';
-    await page.goto(lost).catch(() => {});
+    // Once more when it fails: without this page, words that stand on every page would count as its own.
+    await page.goto(lost).catch(() => page.goto(lost).catch(() => {}));
     others.push({ at: 'a page that does not exist', text: await settled() });
     for (const it of mine) {
       const why = await wrongPage(it, others).catch((e) => e.message.split('\n')[0]);

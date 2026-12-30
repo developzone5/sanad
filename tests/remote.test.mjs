@@ -250,7 +250,7 @@ const putBrowser = (dir) => { if (!inPlace) write(path.dirname(stateDir(dir)), '
 test('a link is printed only for a page that really opened, a docs page too, and the browser reaches only this PC', async (t) => {
   let refusals = 2;
   const PAGES = { '/in': 'Sign in', '/loans': 'Library Loans of today', '/admin': 'Library All loans', '/denied': 'Library You may not see this', '/hello': 'Library\nقروض اليوم\nكل الكتب', '/docs': '<h1>Loans API</h1> one two three four five six seven eight nine ten', '/empty': '<div id="app"></div>' };
-  const site = http.createServer((q, s) => { if (q.url === '/moved') return s.writeHead(302, { location: '/loans' }).end(); if (q.method === 'POST') return s.writeHead(refusals-- > 0 ? 403 : 200).end(); s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'Library gone'); });
+  const site = http.createServer((q, s) => { s.setHeader('connection', 'close'); if (q.url === '/moved') return s.writeHead(302, { location: '/loans' }).end(); if (q.method === 'POST') return s.writeHead(refusals-- > 0 ? 403 : 200).end(); s.writeHead(!PAGES[q.url] ? 404 : q.url === '/docs' && !q.headers.authorization ? 401 : 200, { 'content-type': 'text/html' }); s.end(PAGES[q.url] ?? 'Library gone'); });
   await new Promise((go) => site.listen(0, '127.0.0.1', go)); t.after(() => site.close());
   const { port } = site.address(), login = { username: 'admin', password: 'try' };
   /** `app wait` beside an app that runs and names these ports and this docs page. */
@@ -288,7 +288,7 @@ for (const where of ['there', 'here']) test(`one start file starts the app ${whe
   const start = path.join(stateDir(dir), 'start.mjs'), docker = fakeDocker(home, env);
   let r = await tool('remote', ['app']); assert.equal(r.code, 2); assert.ok(r.out.includes(start), r.out);
   write(path.dirname(start), 'start.mjs', "export default async ({ service, program }) => {\n  await service('db', 'some/db:1');\n  await program('server', { needs: Promise.reject(new Error('no tables')), build: 'node -e 0', run: 'node -e 0' });\n};");
-  await says(tool('remote', ['app']), /^app: no tables$/m, 1); assert.match(docker().at(-1), /^rm -f -v \S+-db$/, 'nothing is left behind');
+  await says(tool('remote', ['app']), /^app: no tables$/m, 1); assert.match(docker().filter((it) => !it.startsWith('wait')).at(-1), /^rm -f -v \S+-db$/, 'nothing is left behind'); // a slow PC notes the wait last
   write(path.dirname(start), 'start.mjs', START);
   const app = spawn(process.execPath, [path.join(root, 'scripts/remote.mjs'), 'app'], { cwd: dir, env: { ...process.env, ...env }, windowsHide: true }); t.after(() => app.kill('SIGKILL'));
   const signIn = (at) => write(path.dirname(start), 'signin.mjs', `export default { member: (page) => page.goto('${at}') };`), waits = (...wanted) => says(tool('remote', ['app', 'wait'], wanted[2]), ...wanted);

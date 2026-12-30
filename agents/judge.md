@@ -15,6 +15,9 @@ A developer who gets this plan must never answer with "but the ticket says so" o
    - "Today": open that place. Does it do this already, in every case the line means?
    - "Info": does the line ask for nothing at all?
    - A picture: is each text, icon, color and number in it a row, and does a step build it?
+   - Does a step, or a word of the plan, do it another way than the line or the picture shows, even when it says so openly? That is a fault. The ticket and the design are built as they are.
+   - Done to the letter, does the line show or open something to somebody who should not have it, such as private data? Then it needs a note below "Outside the ticket" (خارج التذكرة).
+   What the plan decides, and neither the ticket nor the project says, is a question or such a note, never a decision of the plan. A note that a line of the ticket asks for is no note: it is built.
 2. **Questions.** For each question: search the words of the whole ticket, its pictures and the developer's own words, then how the project treats the same case today (code, tests, documents). One of them answers it: it is no question. The ticket asks for the thing: it is built, and nobody asks whether, when or in which ticket.
 3. **Cases.** For each case below "not in the ticket": does a line of the ticket answer it? Then it belongs to that line. Is what the plan does there what the project does in the same case today?
 4. **Values.** Which field, down to the column, does each new or changed condition decide by, also one that a shared rule reads for it? Search all that write it: a page, a job, an import, a bulk update, the end of a term, a promotion. In which of these cases does the new condition give a wrong result, on the last day, after the end, or for old rows?

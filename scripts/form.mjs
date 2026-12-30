@@ -29,7 +29,7 @@ const LETTERS = /\p{L}{2}/u,
   bare = (text) =>
     text
       .replace(/^[\s*_]*(?:[-*+]|\d+[.)])\s+/, '')
-      .replace(/[*_`>#\\]/g, '')
+      .replace(/https?:\/\/\S+|[*_`>#\\]/g, (it) => (it[1] ? it : '')) // an address keeps each of its signs
       .trim(),
   short = (text) => (text.trim().length > 90 ? text.trim().slice(0, 90) + '...' : text.trim());
 
@@ -125,6 +125,8 @@ export function rowsOf(code, arabic) {
 
 const FORM = {
   people: '| Sara (reader) | who she is here | ✘ what reaches her today | ✔ what reaches her after |, the one who acts first',
+  outside:
+    '### Outside the ticket (خارج التذكرة), | Watch (انتبه) or Idea (اقتراح) | what you saw | what happens when it is left | your advice | the English words that add it to this task |, and when the developer added it | Step 5 |',
   ticket:
     '| T3 | what this one line says, translated | Step 1 |, a row for each line. Or Today `<file>:<line>`, Q1, Info, Opened: <what it shows>. A fourth cell: what it includes',
   case: '| E3 | the case | what we do | `<file>:<line>` | Step 2 |',
@@ -317,8 +319,31 @@ export function readPlan(text, { ticket, repo } = {}) {
   const way = steps.filter((it) => it.number);
   if (parts[5].length && !words.size)
     lacks(5, 'the words of the code that a newcomer does not know', '### Words of the code (كلمات الكود), | `Name` | what it means |');
+  const OUTSIDE = /^(?:Outside the ticket|خارج التذكرة)/i,
+    [outside = []] = cut(parts[7])
+      .slice(1)
+      .filter(([{ head }]) => OUTSIDE.test(head))
+      .map(([, items]) =>
+        items
+          .filter((it) => it.cells)
+          .map((it) => {
+            const [kind, what = '', left = '', advice = '', reply = '', by = ''] = it.cells;
+            if (![what, left, advice, reply].every((cell) => LETTERS.test(cell)) || /\p{scx=Arabic}/u.test(reply))
+              bad(it.n, 'a note outside the ticket lacks a cell, or its reply is not in English', FORM.outside);
+            return {
+              isCare: /^\W*(?:Watch|انتبه)/i.test(kind),
+              what: tell(it.n, what),
+              left: tell(it.n, left),
+              advice: tell(it.n, advice),
+              reply,
+              n: it.n,
+              steps: by ? coverOf(by).steps : [],
+            };
+          }),
+      );
   const questions = cut(parts[7])
     .slice(1)
+    .filter(([{ head }]) => !OUTSIDE.test(head))
     .map(([{ n, head }, items]) => {
       const [, id, ask = head] = /^Q(\d+)[\s:.·-]*(.*)$/.exec(head) ?? [],
         quote = items.find((it) => it.text?.startsWith('>'))?.text.replace(/^>\s*/, ''),
@@ -540,7 +565,8 @@ export function readPlan(text, { ticket, repo } = {}) {
     for (const it of items) {
       const [, sign, name, count, cost] = /^([✘✔])\uFE0F?\s*\*\*(.+?)\*\*\s*(\d+)?\s*:?\s*(.*)$/u.exec(it.text ?? '') ?? [],
         [, mark, answer] = /^[-*]\s+([✘✔])\uFE0F?\s*(.*)$/u.exec(it.text ?? '') ?? [];
-      if (name) ways.push({ good: sign === '✔', name: tell(it.n, name), count: Number(count ?? 0), cost: tell(it.n, cost), blocks: [] });
+      if (name)
+        ways.push({ good: sign === '✔', name: tell(it.n, name), count: count && Number(count), cost: tell(it.n, cost), blocks: [] });
       else if (mark) answers.push({ good: mark === '✔', words: cellsOf(answer).map((cell) => tell(it.n, cell)) });
       else if (it.block) ways.at(-1)?.blocks.push(it.block);
       else if (it.text && !['cost', 'rule', 'check'].some((word) => WORDS[word].test(it.text))) lead.push(tell(it.n, it.text));
@@ -549,7 +575,7 @@ export function readPlan(text, { ticket, repo } = {}) {
       gone = [
         [pair.every((it) => it?.blocks.length && it.cost), 'the code of both ways and what each costs', FORM.way],
         [get('cost'), 'what is counted', 'Cost: <how many times do we ask the database?> (التكلفة)'],
-        [get('rule'), 'the rule', 'Rule: <what holds in any project> (القاعدة)'],
+        [get('rule'), 'the rule', 'Rule: <when this happens, do that> (القاعدة)'],
         [
           get('check') && answers.length > 1 && answers.filter((it) => it.good).length === 1 && answers.every((it) => it.words.length > 1),
           'the question to check yourself',
@@ -565,7 +591,9 @@ export function readPlan(text, { ticket, repo } = {}) {
 
   // What holds for all of it.
   for (const it of way)
-    if (!covered.has(it.number)) bad(it.n, 'no line of the ticket and no case of part 3 asks for this step. Name it there, or take it out');
+    if (!covered.has(it.number) && !outside.some((note) => note.steps.includes(it.number)))
+      bad(it.n, 'no line of the ticket and no case of part 3 asks for this step. Name it there, or take it out');
+  for (const { n, steps } of outside) for (const it of steps) way.some((step) => step.number === it) || bad(n, `part 5 has no step ${it}`);
   for (const it of questions) if (!asked.has(it.id)) bad(it.n, `no line of part 2 or 3 points to Q${it.id}`);
   check();
   return {
@@ -585,6 +613,7 @@ export function readPlan(text, { ticket, repo } = {}) {
     decisions,
     noDecision,
     questions,
+    outside,
   };
 }
 /** The plan with the words of the ticket beside their numbers, for who reads only the text. */

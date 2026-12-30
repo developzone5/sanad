@@ -13,7 +13,7 @@ const SAY = {
   answer: ['Your answer', 'ردك'],
   done: ['What was done', 'ما تم'],
   every: ['Every line of the ticket, and what covers it', 'كل سطر في التذكرة، وهل الحل يغطيه'],
-  covered: ['covered', 'مغطى'],
+  covered: ['The solution covers $ of # lines of the ticket', 'الحل يغطي $ من # سطرًا في التذكرة'],
   asks: ['with a question for you', 'فيه سؤال لك'],
   closed: ['not opened', 'لم يُفتح'],
   info: ['asks for nothing', 'لا يطلب شيئًا'],
@@ -35,12 +35,11 @@ const SAY = {
   value: ['The value', 'القيمة'],
   writes: ['Who writes it, and when', 'من يكتبها، ومتى'],
   shows: ['Who shows it', 'من يعرضها'],
-  stops: ['The request passes $ stops. At which one is the fault?', 'الطلب يمر على $ محطات. في أي واحدة الخطأ؟'],
+  stops: ['The request passes $ stops. The fault is at the red one', 'الطلب يمر على $ محطات، والخطأ في المحطة الحمراء'],
   guess: [
-    'Press the stop that you expect. A word with dots below it explains itself.',
-    'اضغط المحطة التي تتوقعها. وأي كلمة تحتها نقاط في الكود، اضغطها تنشرح.',
+    'Its code and the solution stand below. Press another stop to see its code, or a word with dots to have it explained.',
+    'تحتها كودها والحل. اضغط أي محطة ثانية لتشوف كودها، أو أي كلمة تحتها نقاط لتنشرح.',
   ],
-  wait: ['The code of the stop appears here.', 'كود المحطة يظهر هنا.'],
   right: ['The fault is not here.', 'الخطأ ليس هنا.'],
   fault: ['Here is the fault.', 'هنا الخطأ.'],
   solve: ['The solution, step by step', 'الحل خطوة خطوة'],
@@ -61,6 +60,13 @@ const SAY = {
   not: ['Instead of', 'بدل'],
   because: ['Why', 'ليش'],
   any: ['In any project', 'في أي مشروع'],
+  outsideOf: ['Outside the ticket', 'خارج التذكرة'],
+  notDone: ['Sanad does none of it, unless you add it here.', 'سند لا ينفذ شيئًا منها، إلا إذا أضفتها أنت من هنا.'],
+  care: ['Watch out', 'انتبه'],
+  idea: ['Idea', 'اقتراح'],
+  leave: ['If we leave it', 'لو تركناها'],
+  add: ['Add it to the task', 'أضفها للمهمة'],
+  added: ['Added. Press to take it out', 'أُضيفت، اضغط للتراجع'],
   sure: ['Check yourself', 'تأكد أنك فهمت'],
   yes: ['Right.', 'صح.'],
   no: ['No.', 'لا.'],
@@ -72,6 +78,9 @@ const SAY = {
   reply: ['Your reply to Sanad', 'ردك لسند'],
   writesItself: ['It is written by itself with each answer.', 'يُكتب وحده بالإنجليزي مع كل جواب.'],
   copy: ['Copy it', 'انسخ الرد'],
+  copyLink: ['Copy the link', 'نسخ الرابط'],
+  taken: ['Copied', 'انتسخ'],
+  open_: ['Open', 'افتح'],
   copied: ['Copied. Paste it to Sanad', 'انتسخ، الصقه لسند'],
   marked: ['Marked. Press Ctrl+C', 'حددته لك، اضغط Ctrl+C'],
   left: ['Answers left', 'باقي من الأجوبة'],
@@ -87,20 +96,76 @@ const SAY = {
   post: ['The comment to post', 'التعليق الجاهز للنسخ'],
   pasted: ['Copied. Paste it on GitHub', 'انتسخ، الصقه في قيت هب'],
 };
+/** Where one thing ends and the next begins: a sentence, the words for one step, a list behind a colon, `the first ...`. */
+const SENTENCE = /(?<=[.؟?!؛;])\s+(?=[\p{L}«"`(])/u,
+  FOR_STEP = /(?:^|\s)(?:for |لل|ال)?(?:step|خطوة) (\d+)\s*:\s*/i,
+  LISTED = /^([^:]{2,60}):\s*((?:[^،,]{1,40}[،,]\s*){2,}[^،,]{1,60})$/,
+  NTH =
+    /^(?:the )?(?:first|second|third|fourth|fifth|sixth|(?:ال)?(?:أولى|أول|ثانية|ثاني|ثالثة|ثالث|رابعة|رابع|خامسة|خامس|سادسة|سادس))\s*[:،,]?\s+(?=\S+\s)/iu;
 const SIGN = { '-': ['old', '✕'], '+': ['new', '✓'], '': ['', ''] };
 
 /** What both pages draw with. `plain` writes a sentence, `roles` says who is who, `means` explains the names in the code. */
 function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
   const say = (name) => SAY[name][arabic ? 1 : 0],
+    met = new Set(),
+    /** What comes now is read by itself, so each person is introduced again. */
+    anew = () => (met.clear(), ''),
     /** A sentence. Behind the first mention of a person stands who that is: Sara (reader). */
     inline = (text) =>
       plain(
         roles.reduce((words, { name, role }) => {
-          const mention = new RegExp(`(?<![\\p{L}\`])[وفلبك]{0,2}${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\p{L})(?!\\s*\\()`, 'u');
-          return words.replace(mention, `$& (${role})`);
+          const mention = new RegExp(
+            `(?<![\\p{L}\`])[وفلبك]{0,2}${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[\\u064B-\\u0652]+ا?|ا[\\u064B-\\u0652]+)?(?![\\p{L}\\p{M}])(?!\\s*\\()`,
+            'u',
+          );
+          return met.has(name) ? words : words.replace(mention, (all) => (met.add(name), `${all} (${role})`));
         }, text),
       ),
     p = (text, kind = '') => tag('p', text, inline(text)).replace('<p', kind ? `<p class="${kind}"` : '<p'),
+    li = (text) => tag('li', text, inline(text)),
+    /** A text as the eye reads it: a line for each sentence, numbers where the order counts, a frame for each step. */
+    laid = (text) => {
+      const [free, ...steps] = text.split(FOR_STEP),
+        body = (part) => {
+          let html = '',
+            open = '';
+          const into = (kind) => {
+            if (open !== kind) html += (open && `</${open.slice(0, 2)}>`) + (kind && `<${kind.slice(0, 2)} class="${kind.slice(3)}">`);
+            open = kind;
+          };
+          const all = part.trim().split(SENTENCE).filter(Boolean),
+            nth = all.filter((it) => NTH.test(it)).length > 1;
+          for (const one of all) {
+            const [, name, items] = LISTED.exec(one.replace(/[.؛;]$/, '')) ?? [];
+            if (items) {
+              into('');
+              html += `<div class="order"><b>${inline(name)}</b><ol>${items
+                .split(/[،,]\s*/)
+                .map(li)
+                .join('')}</ol></div>`;
+            } else if (nth && NTH.test(one)) {
+              into('ol tiles');
+              html += li(one.replace(NTH, '').replace(/\.$/, ''));
+            } else {
+              into('ul lines');
+              html += li(one);
+            }
+          }
+          into('');
+          return html.replace(/<ul class="lines">(<li(?:(?!<li)[^])*?<\/li>)<\/ul>/g, '<ul class="lone">$1</ul>'); // one sentence is no list
+        };
+      let html = free.trim() && body(free);
+      if (steps.length) {
+        html += '<div class="each">';
+        for (let i = 0; i < steps.length; i += 2)
+          html += `<div><button type="button" class="to" data-step="${steps[i]}">${say('step')} ${steps[i]}</button>${body(steps[i + 1])}</div>`;
+        html += '</div>';
+      }
+      return `<div class="laid">${html}</div>`;
+    },
+    /** A link by its name, and the button that copies it. The address itself says nothing to a reader. */
+    linked = (address, name) =>
+      `<span class="link"><a href="${esc(address)}" target="_blank" rel="noreferrer">${name}</a><button type="button" class="take" data-take="${esc(address)}" data-taken="${say('taken')}">${say('copyLink')}</button></span>`,
     place = ({ away = '', name, from }) => `<code>${words(away + name + (from ? ':' + from : ''))}</code>`,
     signOf = (cell) => /^([✘✔]?)\uFE0F?\s*(.*)$/u.exec(cell.trim()).slice(1);
 
@@ -141,7 +206,7 @@ function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
       const names = Object.keys(drawn).filter((name) => drawn[name]);
       return `<nav><ol>${names.map((name) => `<li><a href="#${name}">${say(name)}</a></li>`).join('')}</ol></nav>\n<main>${names.map((name, i) => `<section id="${name}">${i ? '' : title}${drawn[name]}</section>`).join('\n')}</main>`;
     };
-  return { say, inline, p, place, signOf, win, rows, item, page };
+  return { say, inline, anew, p, laid, linked, place, signOf, win, rows, item, page };
 }
 
 /**
@@ -150,17 +215,18 @@ function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
  */
 export function drawPlan(plan, at) {
   const { picture } = at,
-    { say, inline, p, signOf, win, rows, item, page } = kit(
+    { say, inline, anew, p, laid, linked, signOf, win, rows, item, page } = kit(
       plan.arabic,
       at.inline,
       plan.story.people.filter((it) => it.role),
       plan.words,
     );
 
+  const toStep = (n) => `<button type="button" class="to" data-step="${n}">${say('step')} ${n}</button>`;
   /** What stands at the end of a line: the step, the question, or where it is today. */
   function coverOf(cover) {
     const to = (kind, all) => all.map((n) => `<button type="button" class="to" data-${kind}="${n}">${say(kind)} ${n}</button>`).join('');
-    const today = cover.today?.map(({ name, line }) => `<code>${words(name + (line ? ':' + line : ''))}</code>`).join('');
+    const today = cover.today?.map(({ name, line }) => `<code>${words(name)}${line ? `<wbr>:${line}` : ''}</code>`).join('');
     return `<div class="by">${to('step', cover.steps)}${to('question', cover.asks)}${cover.parts.map((n) => `<b>${say('part')} ${n}</b>`).join('')}${today ? `<span class="today">${say('exists')}${today}</span>` : ''}${cover.told ? `<span class="today">${say('told')}</span>` : ''}</div>`;
   }
   const kindOf = ({ asks, without, info }) => (without !== undefined ? 'none' : asks.length ? 'some' : info !== undefined ? 'info' : 'all');
@@ -180,22 +246,32 @@ export function drawPlan(plan, at) {
           });
         return `<div class="scene${others.length ? '' : ' alone'}" data-when="${isAfter ? 1 : 0}">${person(actor, actor[time], others.length > 0)}${others.length ? `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}</svg><div class="others">${others.map((it) => person(it, it[time])).join('')}</div>` : ''}</div>`;
       };
-    return `${plan.story.lead.map((it) => p(it, 'big')).join('')}${at.link}<div class="tabs"><button type="button" aria-pressed="true">${say('today')}</button><button type="button" aria-pressed="false">${say('after')}</button></div>${scene('now')}${scene('after', true)}`;
+    return `<div class="big">${plan.story.lead.map(laid).join('')}</div>${at.link}<div class="tabs"><button type="button" aria-pressed="true">${say('today')}</button><button type="button" aria-pressed="false">${say('after')}</button></div>${scene('now')}${scene('after', true)}`;
   }
 
   function ticket() {
     const all = plan.sections.flatMap((it) => it.rows).map((row) => kindOf(row.cover)),
       count = (kind, word) =>
-        all.includes(kind) ? `<span class="${kind}">${all.filter((it) => it === kind).length} ${say(word)}</span>` : '',
+        all.includes(kind)
+          ? `<span class="${kind}">${(say(word).includes('$') ? say(word) : '$ ' + say(word)).replace('$', all.filter((it) => it === kind).length).replace('#', all.filter((it) => it !== 'info').length)}</span>`
+          : '',
       drawn = plan.sections.map(({ own, name, pictures, rows }) => {
+        anew();
         const head = name && `<h3>${inline(name)}${own !== name ? `<span class="en">${words(own)}</span>` : ''}</h3>`,
           body = rows.map(({ own, plain, cover, also }) => {
-            const more = [cover.opened, cover.without && '«' + cover.without + '»', cover.info, also].filter(Boolean);
+            const more = [cover.opened, cover.without && '«' + cover.without + '»', cover.info, also].filter(Boolean),
+              address = own.length === 1 && /^(?:\[[^\]]*\]\()?(https?:\/\/[^\s()]+)\)?$/.exec(own[0].trim())?.[1],
+              under = more.length ? `</div><div class="under">${more.map(laid).join('')}` : '';
+            if (address)
+              return line(kindOf(cover), plain, cover, under).replace(
+                /<b( dir="\w+")?>[^]*?<\/b>(?=<\/div>)/,
+                `<b$1>${linked(address, inline(plain))}</b>`,
+              );
             return line(
               kindOf(cover),
               plain,
               cover,
-              `${more.map((it) => p(it, 'how')).join('')}</div><div class="en" dir="auto">${own.map(inTicket).join('')}`,
+              `</div><div class="en" dir="${/[a-z]{2}/i.test(own.join()) ? 'ltr' : 'rtl'}">${own.map(inTicket).join('')}${under}`,
             );
           }),
           shown = pictures.map(([alt, file]) => `<div class="pic">${picture(alt, file)}</div>`).join('');
@@ -207,7 +283,15 @@ export function drawPlan(plan, at) {
   }
   /** Words of the ticket: a table keeps its form. */
   function inTicket(text) {
-    if (!text.startsWith('|')) return at.inline(text).replaceAll('\n', '<br>');
+    if (!text.startsWith('|'))
+      return text
+        .split(/((?<!\()https?:\/\/[^\s()<>]+)/)
+        .map((it, i) =>
+          i % 2
+            ? linked(it, `<bdi>${esc(it.split('/')[2])}</bdi>`)
+            : at.inline(it, false, !/[a-z]{2}/i.test(text)).replaceAll('\n', '<br>'),
+        )
+        .join('');
     const lines = text.split('\n').filter((it) => !/^[\s|:-]*$/.test(it));
     const table = `<table>${lines
       .map(
@@ -227,7 +311,7 @@ export function drawPlan(plan, at) {
           kindOf(cover),
           what,
           cover,
-          p(how, 'how'),
+          laid(how),
           `<span class="seen">${inline(from)}</span>`,
           seen ? p(`${sign} ${seen}`, 'tried') : '',
         );
@@ -246,7 +330,7 @@ export function drawPlan(plan, at) {
             }),
           people = after.map(([who, cell]) => `<div><b>${inline(who)}</b><br>${chips(cell).join('')}</div>`),
           next = plan.steps[i + 1];
-        return `<div class="step" data-step="${number}">${p(why, 'why')}${blocks.map((block) => win(name, block)).join('')}<div class="bar"><button type="button" class="final" data-other="${say('gone')}">${say('final')}</button>${next ? `<button type="button" class="next" data-step="${next.number}">${say('next')}: ${inline(next.name)}</button>` : ''}</div><div class="now"><h3>${say('reaches')}</h3>${people.join('')}</div>${pictures.map(([alt, file]) => `<div class="pic">${picture(alt, file)}</div>`).join('')}</div>`;
+        return `${anew()}<div class="step" data-step="${number}"><div class="why">${laid(why)}</div>${blocks.map((block) => win(name, block)).join('')}<div class="bar"><button type="button" class="final" data-other="${say('gone')}">${say('final')}</button>${next ? `<button type="button" class="next" data-step="${next.number}">${say('next')}: ${inline(next.name)}</button>` : ''}</div><div class="now"><h3>${say('reaches')}</h3>${people.join('')}</div>${pictures.map(([alt, file]) => `<div class="pic">${picture(alt, file)}</div>`).join('')}</div>`;
       }),
       solution = `<h3>${say('solve')}</h3><div class="steps">${plan.steps.map((it) => `<button type="button" data-step="${it.number}">${it.number}. ${inline(it.name)}</button>`).join('')}</div>${steps.join('')}`;
     const buttons = plan.stops.map(
@@ -255,20 +339,21 @@ export function drawPlan(plan, at) {
       ),
       drawn = plan.stops.map(
         ({ bad, name, what, blocks }, i) =>
-          `<div class="stop" data-stop="${i}"><h3>${say(bad ? 'fault' : 'right')} ${inline(what)}</h3>${blocks.map((block) => win(name, block, true)).join('')}${bad ? solution : ''}</div>`,
+          `${anew()}<div class="stop" data-stop="${i}"><h3>${say(bad ? 'fault' : 'right')} ${inline(what)}</h3>${blocks.map((block) => win(name, block, true)).join('')}${bad ? solution : ''}</div>`,
       );
-    return `<h2>${say('stops').replace('$', plan.stops.length)}</h2>${p(say('guess'), 'big')}<div class="metro" style="--stops:${plan.stops.length}">${buttons.join('')}</div><div class="at" aria-live="polite"><p class="wait">${say('wait')}</p>${drawn.join('')}</div>`;
+    return `<h2>${say('stops').replace('$', plan.stops.length)}</h2>${p(say('guess'), 'big')}<div class="metro" style="--stops:${plan.stops.length}">${buttons.join('')}</div><div class="at" aria-live="polite">${drawn.join('')}</div>`;
   }
 
   function lesson() {
     const small = ({ name, small }) =>
       `<h3>${inline(name || say('smaller'))}</h3><table><tr>${['use', 'not', 'because', 'any'].map((it) => `<th>${say(it)}</th>`).join('')}</tr>${small.map((cells) => `<tr>${cells.map((cell) => tag('td', cell, inline(cell))).join('')}</tr>`).join('')}</table>`;
     const whole = ({ name, lead, pair, cost, rule, check, answers }) =>
-      `<h2>${inline(name)}</h2>${lead.map((it) => p(it, 'big')).join('')}<div class="race">${pair
+      `${anew()}<h2>${inline(name)}</h2><div class="big">${lead.map(laid).join('')}</div><h3 class="ask">${inline(cost)}</h3><div class="race">${pair
         .map((way) => {
           const { good, name, count, cost: told, blocks } = way,
-            dots = count > 1 || pair.some((it) => it.count > 1) ? '<i></i>'.repeat(Math.min(count, 200)) : '';
-          return `<div class="win ${good ? 'good' : 'bad'}"><header><b>${good ? '✓ ' + say('ours') : '✕ ' + say('wrong')}: ${inline(name)}</b></header>${blocks.map((block) => rows(block, !good)).join('')}<div class="cost"><b>${inline(cost)}</b>${count ? `<strong>${count}</strong><div class="dots" aria-hidden="true">${dots}</div>` : ''}${p(told)}</div></div>`;
+            isCounted = pair.some((it) => it.count !== undefined),
+            dots = pair.some((it) => it.count > 1) ? '<i></i>'.repeat(Math.min(count ?? 0, 200)) : '';
+          return `<div class="win ${good ? 'good' : 'bad'}"><header><small>${good ? '✓ ' + say('ours') : '✕ ' + say('wrong')}</small><b>${inline(name)}</b></header><div class="cost">${isCounted ? `<strong>${count ?? 0}</strong><div class="dots" aria-hidden="true">${dots}</div>` : ''}${laid(told)}</div><div class="codes">${blocks.map((block) => rows(block, !good)).join('')}</div></div>`;
         })
         .join(
           '',
@@ -278,15 +363,27 @@ export function drawPlan(plan, at) {
       : `<h2>${say('lesson')}</h2>${p(plan.noDecision ?? '', 'big')}`;
   }
 
+  /** What the ticket does not ask for. It is only done when the developer adds it. */
+  function outside() {
+    const notes = plan.outside.map(
+      ({ isCare, what, left, advice, reply, steps }) =>
+        `${anew()}<div class="note ${isCare ? 'care' : ''}"><span class="kind">${say(isCare ? 'care' : 'idea')}</span><h3>${inline(what)}</h3><dl><dt>${say('leave')}</dt><dd>${inline(left)}</dd><dt>${say('mine')}</dt><dd>${inline(advice)}</dd></dl>${steps.length ? steps.map(toStep).join('') : `<button type="button" class="add" aria-pressed="false" data-reply="${esc(reply)}" data-other="${say('added')}">${say('add')}</button>`}</div>`,
+    );
+    return notes.length ? `<h2>${say('outsideOf')}</h2>${p(say('notDone'), 'big')}<div class="notes">${notes.join('')}</div>` : '';
+  }
+
   function answer() {
     const sectionOf = (quote) => plan.sections.find((it) => it.rows.some((row) => row.own.some((own) => own.includes(quote.slice(0, 60)))));
     const drawn = plan.questions.map(({ id, ask, quote, gap, at: today, picks, table }) => {
       const from = sectionOf(quote);
-      return `<div class="q" id="q${id}" data-id="${id}"><blockquote><cite>${say('quote')}${from ? `: ${inline(from.name)} <span class="en">${words(from.own)}</span>` : ''}</cite><span class="en" dir="auto">${at.inline(quote)}</span>${tag('p', gap, inline(gap))}<p class="said-at"><b>${say('now')}</b> ${inline(today)}</p></blockquote><h3>${id}. ${inline(ask)}</h3>${table.length ? `<table>${table.map(({ cells }) => `<tr>${cells.map((cell) => tag('td', cell, inline(cell))).join('')}</tr>`).join('')}</table>` : ''}<div class="choice">${picks.map(({ best, word, what, reply }) => `<button type="button" aria-pressed="false" data-reply="${esc(reply)}"><b>${inline(word)}${best ? `<small>${say('mine')}</small>` : ''}</b><span>${inline(what)}</span></button>`).join('')}</div></div>`;
+      return `${anew()}<div class="q" id="q${id}" data-id="${id}"><blockquote><cite>${say('quote')}${from ? `: ${inline(from.name)} <span class="en">${words(from.own)}</span>` : ''}</cite><span class="en" dir="auto">${at.inline(quote)}</span>${tag('p', gap, inline(gap))}<p class="said-at"><b>${say('now')}</b> ${inline(today)}</p></blockquote><h3>${id}. ${inline(ask)}</h3>${table.length ? `<table>${table.map(({ cells }) => `<tr>${cells.map((cell) => tag('td', cell, inline(cell))).join('')}</tr>`).join('')}</table>` : ''}<div class="choice">${picks.map(({ best, word, what, reply }) => `<button type="button" aria-pressed="false" data-reply="${esc(reply)}"><b>${inline(word)}${best ? `<small>${say('mine')}</small>` : ''}</b><span>${inline(what)}</span></button>`).join('')}</div></div>`;
     });
     return `<h2>${plan.questions.length ? say('open') : say('nothing')}</h2>${drawn.join('')}<div class="send"><h3>${say('reply')}</h3>${plan.questions.length ? p(say('writesItself')) : ''}<pre dir="ltr">go</pre><button type="button" class="go" data-left="${say('left')}" data-copied="${say('copied')}" data-marked="${say('marked')}">${say('copy')}</button></div>${at.checks}`;
   }
-  return page({ story: story(), done: at.done, ticket: ticket(), gaps: gaps(), way: way(), lesson: lesson(), answer: answer() }, at.title);
+  return page(
+    { story: story(), done: at.done, ticket: ticket(), gaps: gaps(), way: way(), lesson: lesson(), outsideOf: outside(), answer: answer() },
+    at.title,
+  );
 }
 
 /** The page of a review: the verdict, what colleagues said, each fault with its solution, and the comment to post. */

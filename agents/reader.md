@@ -18,7 +18,7 @@ The developer will build on this page alone. So answer each question from it, in
 6. What must the developer decide, and what does each choice do to whom? Is a case or a line of the ticket told so that you cannot say who does what?
 
 One line for each: `<number> | <your answer>`. The page does not say it, or says it so that you had to guess: `<number> | missing: <what a newcomer still needs, as a question>`. Be strict: an answer that you could give only because you know the library is missing.
-Then one line for each word that a newcomer does not know and the page does not explain: `word | <the word> | <where it stands>`. A sentence without the person who does it, that only tells the code in other words, or that nobody would say aloud, gets such a line too: `word | <the sentence> | <what is not clear>`. At most five, those that matter most.
+Then one line for each word that a newcomer does not know and the page does not explain: `word | <the word> | <where it stands>`. A sentence without the person who does it, that only tells the code in other words, or that nobody would say aloud, also the question above the two ways of the decision and its rule for any project, gets such a line too: `word | <the sentence> | <what is not clear>`. At most five, those that matter most.
 
 Hand it in with the command of the first message, in the project folder:
 
