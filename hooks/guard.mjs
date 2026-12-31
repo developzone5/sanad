@@ -241,6 +241,16 @@ function refuseHeavy(program, args) {
   );
 }
 
+/** A long wait in front stops all other work. What runs in the background says by itself when it ends. */
+function refuseWait(args) {
+  const [, count, unit] = /(?:^|\s)(\d+(?:\.\d+)?)([smh]?)(?:\s|$)/.exec(args.join(' ')) ?? [],
+    seconds = count * ({ m: 60, h: 3600 }[unit] ?? (args.some((a) => /^-m/i.test(a)) ? 0.001 : 1));
+  if (seconds >= 30 && !input.tool_input?.run_in_background && input.tool_name !== 'Monitor')
+    deny(
+      'Nobody works while this waits. Do the next open thing now: a command in the background says by itself when it ends. Nothing is open? End your turn.',
+    );
+}
+
 /** Judges every single command of a text. In a script only what it starts is followed; its own words were searched before. */
 function judgeAll(text, powershell, inScript = false, from = dir) {
   const { parts, ok } = shell.readCommand(text, powershell),
@@ -301,6 +311,7 @@ function judge(part, inScript = false) {
     return;
   }
   if (/^(?:git|gh)$/.test(program) && inScript) return;
+  if (/^(?:sleep|start-sleep)$/.test(program) && !inScript) refuseWait(args);
   if (program === 'git') return judgeGit(args, odd.slice(1), settings);
   if (program === 'gh') return judgeGh(args, odd.slice(1));
   if (/^(?:cd|pushd|popd|set-location|sl)$/.test(program)) {
@@ -528,7 +539,7 @@ function judgeCommit(rest, odd, at, settings) {
     faults.push('git would commit under the name of an AI');
   if (faults.length) deny('This commit is refused: ' + faults.join('; ') + '. Take it out, then commit again.');
   const { planned, done } = lib.readJson(lib.gateFile(at)) ?? {};
-  if (planned && !done && !hasAnswered(planned))
+  if (planned && !done && !hasAnswered(planned) && !hasPastedYes(planned))
     deny(
       'The developer has not answered the plan yet. Do: end your turn with the link of its page and your questions, and wait for their word.',
     );
@@ -635,6 +646,10 @@ const hasAnswered = (since) =>
       text.replace(/<((?:local-)?command-[\w-]+|bash-[\w-]+)>[^]*?(?:<\/\1>|$)|\[Request interrupted[^\]]*\]/g, ''),
     ),
   );
+
+/** The plan page writes the answer to it, so a paste counts there too when it begins with a yes. It never counts for a push. */
+const hasPastedYes = (since) => time.typedIn(input.transcript_path).some(({ at, pasted }) => at >= since && YES.test(pasted));
+const YES = /^(?:go|yes|ok|okay|approved?|نعم|[اإ]يه?|تمام|موافق|[اأ]وكي?|[اأ]بد[اأ]|[اأ]عتمد)(?![\p{L}\p{N}])|^Q\d+\s*[:.]/iu;
 
 /** Did the developer say push, in whatever language, after this time? Their last word about it counts, and a question is none. */
 const saidPush = (since) =>

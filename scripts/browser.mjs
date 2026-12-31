@@ -16,7 +16,7 @@ const top = lib.topOf(process.cwd()),
     '--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE localhost, EXCLUDE *.localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1',
   ],
   HERE = /^$|(?:^|\.)localhost$|^127\.0\.0\.1$|^\[::1\]$/;
-let browser, page, began, refused; // began: the first address that a page went to. refused: the app said no to what a page sent it
+let browser, channel, page, began, refused; // began: the first address that a page went to. refused: the app said no to what a page sent it
 
 /** Starts it once. None here: the script ends without a fault. */
 async function start() {
@@ -26,7 +26,8 @@ async function start() {
   fs.mkdirSync(own, { recursive: true });
   if (!fs.existsSync(main)) await lib.runToLog('npm i --prefix . --ignore-scripts playwright-core@1', { cwd: own, log: own + '/npm.log' });
   const { chromium } = await import(pathToFileURL(main)).catch(() => ({}));
-  for (const channel of ['chrome', 'msedge']) browser ??= await chromium?.launch({ channel, args: ARGS }).catch(() => null);
+  for (const name of ['chrome', 'msedge'])
+    if (!browser && (browser = await chromium?.launch({ channel: name, args: ARGS }).catch(() => null))) channel = name;
   if (browser) return;
   console.log(
     `browser: ${chromium ? 'no Chrome or Edge starts' : 'no playwright-core'} here. Go on with requests only. No link: nothing was opened.`,
@@ -64,6 +65,30 @@ export async function open(role = '', options = {}) {
   page.on('response', (r) => (refused ||= r.request().method() !== 'GET' && (r.status() > 399 || r.request().isNavigationRequest())));
   if (role) await (await roles())[role](page, ports);
   return page;
+}
+
+/**
+ * A picture of one window, cut to it. `target`: a locator, or its selector on this page. `design`: the file of a design, opened alone in a
+ * browser of its own that knows nothing of the app and may load only fonts. `width` and `height`: the size of the page then.
+ */
+export async function shoot(target, file, { design, width = 1280, height = 900 } = {}) {
+  let other,
+    at = page;
+  if (design) {
+    await start();
+    const rules = ARGS[1] + ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdnjs.cloudflare.com'].map((it) => ', EXCLUDE ' + it).join('');
+    other = await browser.browserType().launch({ channel, args: [ARGS[0], rules] });
+    at = await other.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
+    await at.goto(pathToFileURL(path.resolve(design)).href);
+  }
+  const place = typeof target === 'string' ? at.locator(target).first() : target,
+    to = path.resolve(state, file);
+  await place.waitFor({ timeout: 10_000 });
+  await at.evaluate(() => document.fonts.ready.then(() => {}));
+  await place.screenshot({ path: to, animations: 'disabled' });
+  await other?.close();
+  console.log('Picture: ' + to.replaceAll('\\', '/'));
+  return to;
 }
 
 /** Says why a script stopped and what its page showed. */

@@ -5,8 +5,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { alive, attempt, readJson, sleep, win, writeJson } from './lib.mjs';
 
-/** Free memory in GB, and the share of the processor in use. Measured with one check of a server part in containers. `spare` stays free. */
-export const LIMITS = { fullThere: 4, busyThere: 0.85, freeHere: 8, busyHere: 0.5, spare: 1 };
+/** Free memory in GB, and the share of the processor in use. Measured with one check of a server part in containers. `spare` stays free. A job is `fresh` for so many ms. */
+export const LIMITS = { fullThere: 4, busyThere: 0.85, freeHere: 8, busyHere: 0.5, spare: 1, fresh: 90_000 };
 
 const freeMemory = () => os.freemem() / 2 ** 30;
 /** The same on the second PC while a job waits there. The tests invent the number. */
@@ -35,7 +35,7 @@ export async function roomThere(home, owner) {
 /** Why a job waits for memory, or ''. It never waits when no other job is at work: nothing would change then. */
 export const tooFull = (free, need, others) =>
   others && free < need + LIMITS.spare
-    ? `${gb(free)} there, and this kind of job took ${need.toFixed(1)} GB last time. It starts when another job ends`
+    ? `${gb(Math.max(0, free))} there, and this kind of job took ${need.toFixed(1)} GB last time. It starts when another job ends`
     : '';
 /**
  * Measures what a job takes while it runs, for the next one of its kind. Beside other jobs nobody can say whose memory it is, so such a

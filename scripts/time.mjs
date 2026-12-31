@@ -33,7 +33,7 @@ export const timed = (tool, work) => async (args) => {
   }
 };
 
-/** What a person typed in this session, without what they pasted: { at, text }. `from`: when Claude had stopped and waited for it. */
+/** What a person typed in this session, without what they pasted: { at, text }. `pasted`: the first line of a paste. `from`: when Claude had stopped and waited for it. */
 export function typedIn(transcript) {
   const out = [];
   let last = NaN;
@@ -52,8 +52,10 @@ export function typedIn(transcript) {
       continue;
     const content = waited ? waited.prompt : e.message?.content;
     const texts = Array.isArray(content) ? content.filter((b) => b.type === 'text').map((b) => b.text) : [content ?? ''],
-      text = texts.join('\n').replace(/<(system-reminder|pasted_content|task-notification|agent-message)\b[^]*?(?:<\/\1>|$)/g, ' ');
-    out.push({ at, text, from: waited ? at : before || at });
+      all = texts.join('\n'),
+      pasted = /<pasted_content\b[^>]*>\s*([^\n<]*)/.exec(all)?.[1] ?? '',
+      text = all.replace(/<(system-reminder|pasted_content|task-notification|agent-message)\b[^]*?(?:<\/\1>|$)/g, ' ');
+    out.push({ at, text, pasted, from: waited ? at : before || at });
   }
   return out;
 }

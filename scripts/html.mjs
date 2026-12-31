@@ -28,6 +28,9 @@ const SAYS = {
   back: ['Back-end', 'باك اند'],
   skip: ['You can skip this.', 'تقدر تتخطاها.'],
   passed: ['Passed:', 'نجحت:'],
+  wanted: ['Wanted, from the design', 'المطلوب، من التصميم'],
+  built: ['Built, from the app', 'اللي انبنى، من التطبيق'],
+  same: ['The same', 'مطابقة'],
 };
 /** How a text names each side. */
 const SIDES = { front: /front|فرونت/i, back: /back|باك/i };
@@ -153,7 +156,7 @@ export function pageOf(markdown, { isTech, folders = [], ticket, review } = {}) 
       ? tag(name, rest, inline(rest)).replace('<li', `<li class="${sign === '✔' ? 'yes' : 'no'}"`)
       : tag(name, text, inline(text));
   }
-  const own = markdown.replace(/^```change\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
+  const own = markdown.replace(/^```(?:change|pair)\n[^]*?^```$/gm, ''), // the code of the project says nothing about the language of the page
     arabic = isArabic(own),
     says = (name) => SAYS[name][arabic ? 1 : 0],
     classed = (kind) => (kind ? ` class="${kind}"` : '');
@@ -205,6 +208,7 @@ export function pageOf(markdown, { isTech, folders = [], ticket, review } = {}) 
         const code = take((l) => !/^\s*```/.test(l));
         lines.shift();
         if (/\bchange\s*$/.test(line)) html += changed(code);
+        else if (/\bpair\s*$/.test(line)) html += pair(code);
         else html += `<pre dir="ltr">${words(code.join('\n'))}</pre>`;
       } else if ((line.includes('|') && /^[\s:|]*-[\s:|-]*$/.test(lines[0])) || /^\s*\|.*\|\s*$/.test(line)) {
         const hasHead = /^[\s:|]*-[\s:|-]*$/.test(lines[0] ?? ''),
@@ -238,6 +242,12 @@ export function pageOf(markdown, { isTech, folders = [], ticket, review } = {}) 
     return from + to < 4 || from === end
       ? words(line)
       : `${words(line.slice(0, from))}<mark>${words(line.slice(from, end))}</mark>${words(line.slice(end))}`;
+  }
+  /** One window: as the design has it, and as the app shows it now. */
+  function pair([name, wanted, built, note]) {
+    const isSame = /^(?:same|مطابقة?|نفسه)[.\s]*$/i.test(note),
+      side = (kind, file) => `<figure><i class="from ${kind}">${says(kind)}</i>${picture(name, file)}</figure>`;
+    return `<div class="pair"><h3>${inline(name)}<em${isSame ? '' : ' class="differs"'}>${isSame ? '✓ ' + says('same') : inline(note)}</em></h3>${built ? `<div class="shots">${side('wanted', wanted)}${side('built', built)}</div>` : ''}</div>`;
   }
   /** One file of the branch, folded: what it did and does now, then its old and new lines from git, with numbers. */
   function changed([row, ...lines]) {

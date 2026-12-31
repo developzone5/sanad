@@ -195,6 +195,8 @@ export function onlyRemarks(cwd, ...commits) {
   const same = diffOf(cwd, ...commits).filter(({ lines }) => lines.length && lines.every((line) => /^[+-]\s*(?:\/\/.*)?$/.test(line)));
   return new Set(same.map(({ file }) => file).filter((f) => /\.(?:cs|[cm]?[jt]sx?|go|java|kt|php|dart|swift)$/.test(f)));
 }
+/** The build and the types of this code passed. */
+export const warmFile = (cwd, tree) => path.join(stateDir(cwd), `warm-${tree}.json`);
 export const acceptFile = (cwd, tree) => path.join(stateDir(cwd), `accept-${tree}.json`);
 export const reviewFile = (cwd) => path.join(stateDir(cwd), `review-${(branchOf(cwd) || 'no-branch').replace(/[^\w.-]/g, '_')}.json`);
 /** Did this branch pass the gate of `review done`? A branch whose plan is older has none and is not held back. */

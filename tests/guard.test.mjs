@@ -264,12 +264,19 @@ test('an open note goes out only with words the developer typed after it', async
   assert.equal(await kind({ ...typed, type: 'assistant' }), 'deny');
 });
 
+test('a long wait in front is refused, in every form; a short one and one in the background pass', async () => {
+  const dir = newRepo({});
+  await all(dir, ['sleep 45', 'npm -v; sleep 1m', 'echo a && sleep 30 && echo b'], 'deny'); await all(dir, ['sleep 5', 'until test -f a; do sleep 2; done'], 'none');
+  assert.equal((await guard('sleep 45', { cwd: dir, more: { run_in_background: true } })).kind, 'none');
+});
 test('no commit before the developer has answered the plan', async () => {
   const dir = newRepo({ files: { 'a.js': 'x' } }), plan = Date.now() - 60_000, typed = (at, content = 'go') => said(dir, [{ type: 'user', timestamp: new Date(at).toISOString(), origin: { kind: 'human' }, message: { content } }]);
   write(dir, 'a.js', 'y'); sh(dir, 'add', 'a.js');
   const task = typed(plan - 1000), is = async (transcript, wanted, why) => { const r = await guard('git commit -m "test: late"', { cwd: dir, transcript }); assert.equal(r.kind, wanted, why); if (wanted === 'deny') assert.match(r.text, /has not answered the plan yet\. Do: end your turn/); }, gate = (it) => lib.writeJson(lib.gateFile(dir), it);
   await is(task, 'none', 'no plan');
   gate({ done: false, planned: plan }); await is(task, 'deny', 'only the task was typed'); await is(typed(plan + 1000, '[Request interrupted by user]'), 'deny'); await is(typed(plan + 1000), 'none');
+  // The page writes the answer, so it is often pasted. A yes somewhere inside a paste is none.
+  const pasted = (text) => typed(plan + 1000, `<pasted_content id="1">\n${text}\n</pasted_content>`); for (const yes of ['go\nQ1: ...', 'نعم', 'ابدأ', 'Q1: No. Only the first press counts.']) await is(pasted(yes), 'none', yes); for (const no of ['The ticket\ngo', 'google', 'later']) await is(pasted(no), 'deny', no);
   gate({ done: true, planned: plan }); await is(task, 'none', 'after the hand-over the push asks');
   gate({ done: false }); await is(task, 'none', 'a plan of an older version');
 });

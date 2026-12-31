@@ -186,6 +186,9 @@ test('a job waits for memory with one line while another one is at work, and sta
   lateAfter(dir, 8); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'check', code: work + '/code-3', commit: 'x' });
   let over = false; const check = tool('check', [], room).finally(() => (over = true)); await until(() => over || fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 30); assert.ok(!over); fs.unlinkSync(other);
   assert.equal((await says(check, /^check: waits on the second PC: 3\.0 GB of memory is free there, and this kind of job took 5\.0 GB last time\. It starts when another job ends\.\ncheck: runs there now\.\ncheck: passed/, 0)).match(/waits/g).length, 1);
+  // A job that began a moment ago has not taken its memory yet, so there is less free than it seems.
+  lateAfter(dir, 6); const much = { SANAD_ROOM: JSON.stringify({ there: { free: 9, load: 0 }, here: { free: 2, load: 0 } }) }; writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'check', code: work + '/code-3', commit: 'x', need: 5, began: Date.now() }); writeJson(work + '/state/needs.json', { check: 5 });
+  const soon = tool('check', [], much); await until(() => fs.readdirSync(work + '/runs').some((f) => readJson(`${work}/runs/${f}`)?.waits), 60); fs.unlinkSync(other); await says(soon, /waits on the second PC: 4\.0 GB[^]*check: passed/, 0);
   // The other job never ends.
   lateAfter(dir, 7); writeJson(work + '/state/needs.json', { check: 5 }); writeJson(other, { pid: process.pid, owner: 'C:/another/task', kind: 'run', code: work + '/code-3', commit: 'x' });
   assert.doesNotMatch(await says(tool('check', [], { SANAD_ROOM: JSON.stringify({ there: { free: 3, load: 0, longest: -1 }, here: { free: 2, load: 0 } }) }), /check: passed/, 0), /waits/); fs.unlinkSync(other);

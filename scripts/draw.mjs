@@ -22,6 +22,9 @@ const SAY = {
   told: ['Its words are above or below', 'مذكور بالكلام في التذكرة'],
   step: ['Step', 'الخطوة'],
   question: ['Question', 'السؤال'],
+  byDesign: ['From the design', 'من التصميم'],
+  byApp: ['From the app today', 'من التطبيق اليوم'],
+  byTicket: ['From the ticket', 'من التذكرة'],
   sheet: ['Table of the ticket', 'جدول من التذكرة'],
   part: ['Part', 'الجزء'],
   missing: ['The ticket does not say it, and we must cover it', 'لم تذكره التذكرة، ولازم نغطيه'],
@@ -98,7 +101,6 @@ const SAY = {
 };
 /** Where one thing ends and the next begins: a sentence, the words for one step, a list behind a colon, `the first ...`. */
 const SENTENCE = /(?<=[.؟?!؛;])\s+(?=[\p{L}«"`(])/u,
-  FOR_STEP = /(?:^|\s)(?:for |لل|ال)?(?:step|خطوة) (\d+)\s*:\s*/i,
   LISTED = /^([^:]{2,60}):\s*((?:[^،,]{1,40}[،,]\s*){2,}[^،,]{1,60})$/,
   NTH =
     /^(?:the )?(?:first|second|third|fourth|fifth|sixth|(?:ال)?(?:أولى|أول|ثانية|ثاني|ثالثة|ثالث|رابعة|رابع|خامسة|خامس|سادسة|سادس))\s*[:،,]?\s+(?=\S+\s)/iu;
@@ -123,45 +125,35 @@ function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
       ),
     p = (text, kind = '') => tag('p', text, inline(text)).replace('<p', kind ? `<p class="${kind}"` : '<p'),
     li = (text) => tag('li', text, inline(text)),
-    /** A text as the eye reads it: a line for each sentence, numbers where the order counts, a frame for each step. */
+    /** A text as the eye reads it: a line for each sentence, numbers where the order counts. */
     laid = (text) => {
-      const [free, ...steps] = text.split(FOR_STEP),
-        body = (part) => {
-          let html = '',
-            open = '';
-          const into = (kind) => {
-            if (open !== kind) html += (open && `</${open.slice(0, 2)}>`) + (kind && `<${kind.slice(0, 2)} class="${kind.slice(3)}">`);
-            open = kind;
-          };
-          const all = part.trim().split(SENTENCE).filter(Boolean),
-            nth = all.filter((it) => NTH.test(it)).length > 1;
-          for (const one of all) {
-            const [, name, items] = LISTED.exec(one.replace(/[.؛;]$/, '')) ?? [];
-            if (items) {
-              into('');
-              html += `<div class="order"><b>${inline(name)}</b><ol>${items
-                .split(/[،,]\s*/)
-                .map(li)
-                .join('')}</ol></div>`;
-            } else if (nth && NTH.test(one)) {
-              into('ol tiles');
-              html += li(one.replace(NTH, '').replace(/\.$/, ''));
-            } else {
-              into('ul lines');
-              html += li(one);
-            }
-          }
+      let html = '',
+        open = '';
+      const into = (kind) => {
+        if (open !== kind) html += (open && `</${open.slice(0, 2)}>`) + (kind && `<${kind.slice(0, 2)} class="${kind.slice(3)}">`);
+        open = kind;
+      };
+      const all = text.trim().split(SENTENCE).filter(Boolean),
+        nth = all.filter((it) => NTH.test(it)).length > 1;
+      for (const one of all) {
+        const [, name, items] = LISTED.exec(one.replace(/[.؛;]$/, '')) ?? [];
+        if (items) {
           into('');
-          return html.replace(/<ul class="lines">(<li(?:(?!<li)[^])*?<\/li>)<\/ul>/g, '<ul class="lone">$1</ul>'); // one sentence is no list
-        };
-      let html = free.trim() && body(free);
-      if (steps.length) {
-        html += '<div class="each">';
-        for (let i = 0; i < steps.length; i += 2)
-          html += `<div><button type="button" class="to" data-step="${steps[i]}">${say('step')} ${steps[i]}</button>${body(steps[i + 1])}</div>`;
-        html += '</div>';
+          html += `<div class="order"><b>${inline(name)}</b><ol>${items
+            .split(/[،,]\s*/)
+            .map(li)
+            .join('')}</ol></div>`;
+        } else if (nth && NTH.test(one)) {
+          into('ol tiles');
+          html += li(one.replace(NTH, '').replace(/\.$/, ''));
+        } else {
+          into('ul lines');
+          html += li(one);
+        }
       }
-      return `<div class="laid">${html}</div>`;
+      into('');
+      // One sentence is no list.
+      return `<div class="laid">${html.replace(/<ul class="lines">(<li(?:(?!<li)[^])*?<\/li>)<\/ul>/g, '<ul class="lone">$1</ul>')}</div>`;
     },
     /** A link by its name, and the button that copies it. The address itself says nothing to a reader. */
     linked = (address, name) =>
@@ -223,6 +215,16 @@ export function drawPlan(plan, at) {
     );
 
   const toStep = (n) => `<button type="button" class="to" data-step="${n}">${say('step')} ${n}</button>`;
+  /** Pictures, two in a row. Each says where it comes from, and which step builds it. */
+  const shots = (pictures) =>
+    pictures.length
+      ? `<div class="shots">${pictures
+          .map(
+            ({ id, name, file, cover, note }) =>
+              `<figure>${picture(name, file)}<figcaption>${id ? `<b>${id}</b>` : ''}<div><strong>${inline(name)}</strong>${note ? tag('span', note, inline(note)) : ''}${cover.steps.map(toStep).join('')}</div><i class="from">${say(id ? 'byDesign' : cover.today ? 'byApp' : 'byTicket')}</i></figcaption></figure>`,
+          )
+          .join('')}</div>`
+      : '';
   /** What stands at the end of a line: the step, the question, or where it is today. */
   function coverOf(cover) {
     const to = (kind, all) => all.map((n) => `<button type="button" class="to" data-${kind}="${n}">${say(kind)} ${n}</button>`).join('');
@@ -274,7 +276,7 @@ export function drawPlan(plan, at) {
               `</div><div class="en" dir="${/[a-z]{2}/i.test(own.join()) ? 'ltr' : 'rtl'}">${own.map(inTicket).join('')}${under}`,
             );
           }),
-          shown = pictures.map(([alt, file]) => `<div class="pic">${picture(alt, file)}</div>`).join('');
+          shown = shots(pictures);
         return rows.every((row) => kindOf(row.cover) === 'info')
           ? `<details class="part"><summary>${head}<span>${say('info')}</span></summary>${body.join('')}</details>`
           : `<div class="part">${head}${shown}${body.join('')}</div>`;
@@ -330,7 +332,7 @@ export function drawPlan(plan, at) {
             }),
           people = after.map(([who, cell]) => `<div><b>${inline(who)}</b><br>${chips(cell).join('')}</div>`),
           next = plan.steps[i + 1];
-        return `${anew()}<div class="step" data-step="${number}"><div class="why">${laid(why)}</div>${blocks.map((block) => win(name, block)).join('')}<div class="bar"><button type="button" class="final" data-other="${say('gone')}">${say('final')}</button>${next ? `<button type="button" class="next" data-step="${next.number}">${say('next')}: ${inline(next.name)}</button>` : ''}</div><div class="now"><h3>${say('reaches')}</h3>${people.join('')}</div>${pictures.map(([alt, file]) => `<div class="pic">${picture(alt, file)}</div>`).join('')}</div>`;
+        return `${anew()}<div class="step" data-step="${number}"><div class="why">${laid(why)}</div>${blocks.map((block) => win(name, block)).join('')}<div class="bar"><button type="button" class="final" data-other="${say('gone')}">${say('final')}</button>${next ? `<button type="button" class="next" data-step="${next.number}">${say('next')}: ${inline(next.name)}</button>` : ''}</div><div class="now"><h3>${say('reaches')}</h3>${people.join('')}</div>${shots(pictures)}</div>`;
       }),
       solution = `<h3>${say('solve')}</h3><div class="steps">${plan.steps.map((it) => `<button type="button" data-step="${it.number}">${it.number}. ${inline(it.name)}</button>`).join('')}</div>${steps.join('')}`;
     const buttons = plan.stops.map(
