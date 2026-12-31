@@ -6,6 +6,17 @@
   const only = (those, chosen) => those.forEach((it) => { it.hidden = it !== chosen; });
   const move = (to) => to?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
 
+  /** Copies a text. A window that keeps the clipboard shut still copies what is marked in it. */
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); return true; } catch {
+      const box = document.createElement('textarea');
+      box.value = text; document.body.append(box); box.select();
+      const did = document.execCommand('copy');
+      box.remove();
+      return did;
+    }
+  };
+
   const tabs = all('.tabs button'), scenes = all('.scene'), when = (i) => { press(tabs, tabs[i]); only(scenes, scenes[i]); };
   tabs.forEach((b, i) => b.addEventListener('click', () => when(i)));
   when(0);
@@ -32,7 +43,7 @@
       one('code', row).after(gloss);
     } else if (b.matches('.take')) {
       const say = b.textContent;
-      navigator.clipboard.writeText(b.dataset.take).then(() => { b.textContent = b.dataset.taken; setTimeout(() => { b.textContent = say; }, 1600); }, () => {});
+      copyText(b.dataset.take).then((did) => { if (did && say !== b.dataset.taken) { b.textContent = b.dataset.taken; setTimeout(() => { b.textContent = say; }, 1600); } });
     } else if (b.matches('.final')) {
       const say = b.textContent;
       b.closest('.step').classList.toggle('clean');
@@ -61,10 +72,11 @@
     b.textContent = b.dataset.other; b.dataset.other = say;
     write();
   }));
-  write();
+  if (asks.length) write(); // without a question the text that stands there is whole, as in a review
   go.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(reply.textContent.trim()); go.textContent = go.dataset.copied; }
-    catch { getSelection().selectAllChildren(reply); go.textContent = go.dataset.marked; }
+    const did = await copyText(reply.textContent.trim());
+    if (!did) getSelection().selectAllChildren(reply);
+    go.textContent = did ? go.dataset.copied : go.dataset.marked;
   });
 
   // Where the reader is. What a decision costs is counted when it comes into view.

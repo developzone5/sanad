@@ -317,12 +317,14 @@ const uncommented = (text) => text.replace(/("(?:\\.|[^"\\\n])*")|\/\*[^]*?\*\/|
 function routesOf(text) {
   return [...text.matchAll(/\bclass\s+(\w+)Controller\b/g)].map(([, name]) => {
     const route = /\[Route\(\s*@?"([^"]+)"/.exec(text)?.[1] ?? '/[controller]',
-      parts = route.replace(/^~?\/?/, '/').replace(/\[controller\]/gi, name);
+      parts = route.replace(/^~?\/?/, '').replace(/\[controller\]/gi, name);
     return new RegExp(
-      parts
-        .split(/\{[^}]*\}/)
-        .map((it) => it.replace(/[^\w/]/g, '\\$&'))
-        .join('[^/"]+') + '(?![\\w-])',
+      `["'/]` + // a client may leave out the first `/`
+        parts
+          .split(/\{[^}]*\}/)
+          .map((it) => it.replace(/[^\w/]/g, '\\$&'))
+          .join('[^/"]+') +
+        '(?![\\w-])',
       'i',
     );
   });

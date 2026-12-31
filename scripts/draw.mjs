@@ -93,7 +93,15 @@ const SAY = {
   small: ['Small notes. They stop nothing', 'ملاحظات صغيرة لا توقف الدمج'],
   outside: ['Questions, and what is older than this change', 'أسئلة، وأشياء أقدم من هذا التغيير'],
   decides: ['For a reviewer: what decides, and who gets past it', 'للمراجع: ما الذي يقرر، ومن يتجاوزه'],
-  post: ['The comment to post', 'التعليق الجاهز للنسخ'],
+  when: ['When', 'متى'],
+  happens: ['What happens', 'ماذا يحصل'],
+  sees: ['What they see', 'ماذا يظهر'],
+  cause: ['Why it happens', 'السبب'],
+  solved: ['The solution', 'الحل'],
+  ready: ['The comment to post', 'التعليق الجاهز للنسخ'],
+  copyOne: ['Copy the comment', 'انسخ التعليق'],
+  post: ['All comments in one', 'كل التعليقات في نص واحد'],
+  copyAll: ['Copy all comments', 'انسخ كل التعليقات'],
   pasted: ['Copied. Paste it on GitHub', 'انتسخ، الصقه في قيت هب'],
 };
 /** Where one thing ends and the next begins: a sentence, the words for one step, a list behind a colon, `the first ...`. */
@@ -153,8 +161,9 @@ function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
       return `<div class="laid">${html.replace(/<ul class="lines">(<li(?:(?!<li)[^])*?<\/li>)<\/ul>/g, '<ul class="lone">$1</ul>')}</div>`;
     },
     /** A link by its name, and the button that copies it. The address itself says nothing to a reader. */
+    take = (text, name) => `<button type="button" class="take" data-take="${esc(text)}" data-taken="${say('taken')}">${say(name)}</button>`,
     linked = (address, name) =>
-      `<span class="link"><a href="${esc(address)}" target="_blank" rel="noreferrer">${name}</a><button type="button" class="take" data-take="${esc(address)}" data-taken="${say('taken')}">${say('copyLink')}</button></span>`,
+      `<span class="link"><a href="${esc(address)}" target="_blank" rel="noreferrer">${name}</a>${take(address, 'copyLink')}</span>`,
     place = ({ away = '', name, from }) => `<code>${words(away + name + (from ? ':' + from : ''))}</code>`,
     signOf = (cell) => /^([✘✔]?)\uFE0F?\s*(.*)$/u.exec(cell.trim()).slice(1);
 
@@ -195,7 +204,7 @@ function kit(arabic, plain, roles = [], means = undefined, isReview = false) {
       const names = Object.keys(drawn).filter((name) => drawn[name]);
       return `<nav><ol>${names.map((name) => `<li><a href="#${name}">${say(name)}</a></li>`).join('')}</ol></nav>\n<main>${names.map((name, i) => `<section id="${name}">${i ? '' : title}${drawn[name]}</section>`).join('\n')}</main>`;
     };
-  return { say, inline, anew, p, laid, linked, place, signOf, win, rows, item, page };
+  return { say, inline, anew, p, laid, take, linked, place, signOf, win, rows, item, page };
 }
 
 /**
@@ -387,7 +396,7 @@ export function drawPlan(plan, at) {
 
 /** The page of a review: the verdict, what colleagues said, each fault with its solution, and the comment to post. */
 export function drawReview(review, at) {
-  const { say, inline, p, win, item, page } = kit(review.arabic, at.inline, [], undefined, true),
+  const { say, inline, p, take, signOf, win, item, page } = kit(review.arabic, at.inline, [], undefined, true),
     words = (text) => `</div><div class="en" dir="auto">${at.inline(text)}`,
     end = (text = '') => `<div class="by"><span class="today">${at.inline(text)}</span></div>`,
     fold = (name, some) =>
@@ -409,9 +418,18 @@ export function drawReview(review, at) {
         words(`${it.quote} (${it.who})`),
       ),
     ),
+    /** The fault as it happens: a row for each moment, and what somebody sees then. */
+    scene = (moments) =>
+      `<table class="moments"><tr>${['when', 'happens', 'sees'].map((name) => `<th>${say(name)}</th>`).join('')}</tr>${moments
+        .map((cells) => {
+          const [sign, sees] = signOf(cells[2]),
+            kind = { '✘': 'old', '✔': 'new' }[sign] ?? '';
+          return `<tr class="${kind}">${[cells[0], cells[1], sees].map((it, i) => tag('td', it, (i === 2 && sign ? `<b>${sign}</b> ` : '') + inline(it))).join('')}</tr>`;
+        })
+        .join('')}</table>`,
     found = review.found.map(
-      ({ id, name, what, blocks, quote }, i) =>
-        `<div class="fault" id="n${id}"><h3>${i + 1}. ${inline(name)}</h3>${what.map((it) => p(it)).join('')}${blocks.map((block) => win(say('code'), block)).join('')}<blockquote><cite>${say('post')}</cite><span class="en" dir="auto">${at.inline(quote)}</span></blockquote></div>`,
+      ({ id, name, moments, cause, solution, blocks, quote }, i) =>
+        `<div class="fault" id="n${id}"><h3>${i + 1}. ${inline(name)}</h3>${scene(moments)}<dl><dt>${say('cause')}</dt>${tag('dd', cause, inline(cause))}<dt>${say('solved')}</dt>${tag('dd', solution, inline(solution))}</dl>${blocks.map((block) => win(say('code'), block)).join('')}<blockquote><cite>${say('ready')}${take(quote, 'copyOne')}</cite><span class="en" dir="auto">${at.inline(quote)}</span></blockquote></div>`,
     ),
     comment = [
       review.opening,
@@ -423,7 +441,7 @@ export function drawReview(review, at) {
       points: points.length && `<h2>${say('points')}</h2>${points.join('')}`,
       faults: found.length && `<h2>${say('faults')}</h2>${found.join('')}`,
       others: `<h2>${say('others')}</h2>${fold('small', rest(at.small))}${fold('outside', rest(at.outside))}${at.checks ? `<details class="part"><summary><h3>${say('decides')}</h3></summary><div class="en" dir="ltr">${at.checks}</div></details>` : ''}`,
-      post: `<h2>${say('post')}</h2><div class="send"><pre dir="ltr">${esc(comment)}</pre><button type="button" class="go" data-copied="${say('pasted')}" data-marked="${say('marked')}">${say('copy')}</button></div>`,
+      post: `<h2>${say('post')}</h2><div class="send"><pre dir="ltr">${esc(comment)}</pre><button type="button" class="go" data-copied="${say('pasted')}" data-marked="${say('marked')}">${say('copyAll')}</button></div>`,
     },
     at.title,
   );

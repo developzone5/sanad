@@ -14,6 +14,8 @@ const WORDS = {
   cost: says('Cost|التكلفة'),
   rule: says('(?:The )?rule|القاعدة'),
   check: says('Check|تأكد'),
+  cause: says('Cause|السبب'),
+  solution: says('Solution|الحل'),
   silent: says('Silent|Contradicts|سكتت|تتعارض'),
 };
 const SIDE = /^(?:Side|الجهة)$/i,
@@ -666,12 +668,12 @@ const REVIEW = {
   comment:
     '| C1 | "<words of it, copied>" | <translation> | ✔ <how it is solved now>, or ✘ <what is left>, or Info | `<file>:<line>` |, a row for each thing it asks',
   fault:
-    '### 3. <who is harmed, and how>, a sentence or two, `<file>:<line>`, a code block with the wrong line (-) and the right one (+), each explained, then > <the comment to post, in English>',
+    '### 3. <who is harmed, and how>, then 2 to 5 rows | <when> | <who does what, with real words or numbers> | <what somebody sees then> |, the last cell with ✘ where it goes wrong and with ✔ in the row of how it should be, Cause: <one sentence> (السبب), Solution: <one sentence> (الحل), `<file>:<line>`, a code block with the wrong line (-) and the right one (+), each explained, then > <the comment to post, in English>',
   small: '| 5 | <translation: what goes wrong for whom> |',
 };
 /** Reads the text for the page of a review. `large`: the numbers of the notes that stop the merge; `rest`: those of all others. */
 export function readReview(text, { comments, large, rest, repo }) {
-  const { arabic, bad, lacks, tell, parts, cut, isThere, check, faults } = opened(text, [3], repo, 'the pull request'),
+  const { arabic, bad, lacks, tell, parts, named, cut, isThere, check, faults } = opened(text, [3], repo, 'the pull request'),
     english = (item) => {
       const quote = item?.text?.replace(/^>\s*/, '');
       if (quote && /\p{scx=Arabic}/u.test(quote)) bad(item.n, 'the comment is not in English');
@@ -711,11 +713,31 @@ export function readReview(text, { comments, large, rest, repo }) {
     .map(([{ n, head }, items]) => {
       const [, id, name = head] = /^(\d+)[.)]\s*(.*)$/.exec(head) ?? [],
         own = items.filter((it) => it.block).map((it) => it.block),
-        what = items.filter((it) => it.text && !it.text.startsWith('>')).map((it) => tell(it.n, it.text)),
+        moments = items.filter((it) => it.cells),
+        shows = (sign) => moments.some(({ cells }) => cells[2]?.startsWith(sign)),
+        [cause, solution] = ['cause', 'solution'].map((word) => {
+          const it = items.find((one) => one.text && named(one, word));
+          return it && tell(it.n, named(it, word));
+        }),
         quote = english(items.find((it) => it.text?.startsWith('>')));
+      for (const it of moments) it.cells.slice(0, 3).forEach((cell) => tell(it.n, cell));
+      for (const it of items)
+        if (it.text && !it.text.startsWith('>') && !named(it, 'cause') && !named(it, 'solution'))
+          bad(it.n, 'the rows, the cause and the solution tell the fault, and no other sentence', REVIEW.fault);
       const gone = [
         [large.includes(Number(id)), `the number of a note that stands: ${large.join(', ')}`],
-        [what.length, 'what they do, what they see and what should stand there'],
+        [
+          moments.length > 1 &&
+            moments.length < 6 &&
+            moments.every(({ cells }) => cells.length === 3 && cells.every((it) => /[\p{L}\p{N}]/u.test(it))),
+          'the example: 2 to 5 rows of three cells',
+        ],
+        [shows('✘') && shows('✔'), 'a row with ✘, what they see now, and one with ✔, what they should see'],
+        [
+          moments.some(({ cells }) => /[\d«"“]/.test(cells.slice(1).join(' '))),
+          'real words or numbers in the example: the question «5 + 2», never "the old text"',
+        ],
+        [cause && solution, 'its cause and its solution, one sentence each'],
         [
           own.length && own.every((block) => block.name) && own.some((block) => block.rows.some((row) => row.sign === '+')),
           'the wrong code and the right one, with the file above it',
@@ -723,7 +745,7 @@ export function readReview(text, { comments, large, rest, repo }) {
         [quote, 'the comment to post'],
       ].filter(([it]) => !it);
       if (gone.length) bad(n, 'the fault lacks ' + gone.map(([, it]) => it).join('; '), REVIEW.fault);
-      return { id: Number(id), name: tell(n, name), what, blocks: own, quote };
+      return { id: Number(id), name: tell(n, name), moments: moments.map((it) => it.cells), cause, solution, blocks: own, quote };
     });
   const open = large.filter((id) => !found.some((it) => it.id === id));
   if (open.length) lacks(3, 'note ' + open.join(', '), REVIEW.fault);

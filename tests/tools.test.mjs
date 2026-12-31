@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { LATE, commit, guard, LATE_TEST, lateAfter, newRepo, passed, PROJECT, run, said, says, sh, temp, write } from './help.mjs';
+import { LATE, commit, guard, LATE_TEST, lateAfter, newRepo, passed, PROJECT, root, run, said, says, sh, temp, write } from './help.mjs';
 import { planFor } from '../scripts/check.mjs';
 import { failuresOf, resultOf } from '../scripts/results.mjs';
 import { stamp, timePart } from '../scripts/time.mjs';
@@ -127,9 +127,9 @@ test('no reviewer reads code that was not built, green and committed', async () 
 });
 test('.NET: a name in a comment or the address of another service chooses no test, and a start file only the services that came in', () => {
   const fact = (name, body) => `class ${name} { [Fact] void A() { ${body} } }`, dir = newRepo({ files: { 'App/App.csproj': '<Project />', 'App/UserService.cs': 'public class UserService {}', 'App/Mail.cs': 'public class Mail {}', 'App/UsersController.cs': '[Route("api/v{version:x}/[controller]")] class UsersController {}', 'App/Program.cs': 'services.AddScoped<IMail, Mail>();',
-    'T/T.csproj': '<Project>xunit<ProjectReference Include="../App/App.csproj" /></Project>', 'T/ATests.cs': fact('ATests', 'new UserService();'), 'T/BTests.cs': '/* UserService */ ' + fact('BTests', 'x("https://a.example"); // as UserService does, and Program.cs'), 'T/CTests.cs': fact('CTests', 'Get("https://graph.example/users/1");'), 'T/DTests.cs': fact('DTests', 'Get("/api/v1/users/1");'), 'T/ETests.cs': fact('ETests', 'new Factory<Program>();'), 'T/FTests.cs': fact('FTests', 'new Mail();') } });
+    'T/T.csproj': '<Project>xunit<ProjectReference Include="../App/App.csproj" /></Project>', 'T/ATests.cs': fact('ATests', 'new UserService();'), 'T/BTests.cs': '/* UserService */ ' + fact('BTests', 'x("https://a.example"); // as UserService does, and Program.cs'), 'T/CTests.cs': fact('CTests', 'Get("https://graph.example/users/1");'), 'T/DTests.cs': fact('DTests', 'Get("/api/v1/users/1");'), 'T/GTests.cs': fact('GTests', 'Get("api/v1/users");'), 'T/ETests.cs': fact('ETests', 'new Factory<Program>();'), 'T/FTests.cs': fact('FTests', 'new Mail();') } });
   const of = (file, starts) => planFor(dir, ['App/' + file], { starts }).tests.map((f) => f[2]).join('');
-  assert.deepEqual([of('UserService.cs'), of('UsersController.cs'), of('Program.cs'), of('Program.cs', new Map([['App/Program.cs', '+services.AddScoped<IMail, Mail>();']]))], ['A', 'D', 'E', 'F']);
+  assert.deepEqual([of('UserService.cs'), of('UsersController.cs'), of('Program.cs'), of('Program.cs', new Map([['App/Program.cs', '+services.AddScoped<IMail, Mail>();']]))], ['A', 'DG', 'E', 'F']);
 });
 test('the tests nearest to the change run first: red there, the rest waits for the next check, and nothing of it counts as passed', async () => {
   const uses = (name, body = '') => `import test from 'node:test';\nimport assert from 'node:assert';\nimport { late } from '../late.js';\ntest('${name}', () => { late(1); ${body} });\n`, far = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`tests/far${i}.test.js`, uses('far ' + i, i ? '' : 'assert.equal(late(30), true);')]));
@@ -699,7 +699,10 @@ A reader gets a week too many when it is merged now.
 | C2 | "thanks" | a friendly word | Info |
 ## 3. The faults
 ### 1. A reader is refused on the 10th
-The reader extends on the last day and sees a refusal.
+| the 10th | Sara extends her loan | ✘ she sees "Too late" |
+| the 10th, as it should be | Sara extends her loan | ✔ she sees "Extended" |
+Cause: the page takes the last day for a late one.
+Solution: the last day still counts.
 \`late.js:3\`
 \`\`\`js
 -   return d > 9; // the 10th is refused
@@ -720,10 +723,27 @@ The reader extends on the last day and sees a refusal.
   await page(/part 3 lacks note 3\./, 2);
   assert.doesNotMatch(await reviewed(dir, /Nobody reads this one again/, 'answer', '3', 'refused', 'late.js:3 is what\nthe ticket asks', '--pr', '7'), /second read/);
   const out = await page(/^Do not merge yet: note 1\n1 small note\(s\) stand\. The page: file:/, 0), html = fs.readFileSync(new URL(/file:\S+/.exec(out)[0]), 'utf8');
-  for (const part of ['<p class="verdict bad">Do not merge yet</p>', '<a href="https://github.com/x/y/pull/7">#7 TICKET-7</a>', '<b class="sign">✓</b><div><b dir="ltr">nobody looks for an empty day</b>', 'the null check is missing (noura)</div>', '<h4 class="old">The code now</h4>', '<h4 class="new">What should stand there</h4>', 'refused: late.js:3 is what the ticket asks', 'UTC?: a day too late', '<code>late.js:1</code>', '<pre dir="ltr">One case is left.\n\n1. `late.js:3` The 10th is refused here. Please allow it.</pre>', 'who is late']) assert.ok(html.includes(part), part + '\n' + html);
-  for (const [wanted, ...less] of [[/C1 does not have these words/, ['the null check is missing', 'no null check']], [/part 2 lacks C2 of ali/, ['| C2 | "thanks" | a friendly word | Info |\n', '']], [/the pull request does not have this code in late\.js:3/, ['d > 9;', 'd > 8;']], [/the fault lacks what they do/, ['The reader extends on the last day and sees a refusal.\n', '']], [/the fault lacks the comment to post/, ['> The 10th is refused', 'The 10th is refused']], [/part 4 or 5 lacks 2, O1/, ['| 2 |', '| 9 |'], ['| O1 |', '| O2 |']], [/lacks the first line of the comment/, ['> One case is left.', '']], [/the pull request has no `late\.js:99`/, ['✔ it looks now | `late.js:3`', '✔ it looks now | `late.js:99`']]]) await page(wanted, 2, ...less);
+  for (const part of ['<p class="verdict bad">Do not merge yet</p>', '<a href="https://github.com/x/y/pull/7">#7 TICKET-7</a>', '<b class="sign">✓</b><div><b dir="ltr">nobody looks for an empty day</b>', 'the null check is missing (noura)</div>', '<tr class="old"><td dir="ltr">the 10th</td><td dir="ltr">Sara extends her loan</td><td dir="ltr"><b>✘</b> she sees &#34;Too late&#34;</td></tr>', '<dt>Why it happens</dt><dd dir="ltr">the page takes', 'data-take="The 10th is refused here. Please allow it."', '<h4 class="old">The code now</h4>', '<h4 class="new">What should stand there</h4>', 'refused: late.js:3 is what the ticket asks', 'UTC?: a day too late', '<code>late.js:1</code>', '<pre dir="ltr">One case is left.\n\n1. `late.js:3` The 10th is refused here. Please allow it.</pre>', 'who is late']) assert.ok(html.includes(part), part + '\n' + html);
+  for (const [wanted, ...less] of [[/C1 does not have these words/, ['the null check is missing', 'no null check']], [/part 2 lacks C2 of ali/, ['| C2 | "thanks" | a friendly word | Info |\n', '']], [/the pull request does not have this code in late\.js:3/, ['d > 9;', 'd > 8;']], [/the fault lacks the example: 2 to 5 rows/, ['| the 10th, as it should be | Sara extends her loan |', '| the 10th, as it should be |']], [/the fault lacks a row with ✘/, ['✔ she', 'she']], [/the fault lacks real words or numbers/, ['"Too late"', 'the old text'], ['"Extended"', 'the new text']], [/the fault lacks its cause and its solution/, ['Solution: the', 'The']], [/and no other sentence/, ['Cause: the', 'The']], [/the fault lacks the comment to post/, ['> The 10th is refused', 'The 10th is refused']], [/part 4 or 5 lacks 2, O1/, ['| 2 |', '| 9 |'], ['| O1 |', '| O2 |']], [/lacks the first line of the comment/, ['> One case is left.', '']], [/the pull request has no `late\.js:99`/, ['✔ it looks now | `late.js:3`', '✔ it looks now | `late.js:99`']]]) await page(wanted, 2, ...less);
   await review(dir, 'answer', '1', 'refused', 'late.js:2 x', '--pr', '7'); const good = [form.slice(form.indexOf('### 1.'), form.indexOf('## 4.')), ''], also = ['| 2 | a', '| 1 | the 10th |\n| 2 | a'];
-  await page(/^Merge\n1 small/, 0, good, also); await page(/^Do not merge yet: C1\n/, 0, good, also, ['✘ small: one', '✘ one']);
+  await page(/^Merge\n1 small/, 0, good, also);
+  // Both reviewers saw the same fault: it is no refusal, and the page tells it once, by the heavier note.
+  const notes = (...all) => { const kept = path.join(stateDir(dir), 'review-pr-7.json'); writeJson(kept, { ...readJson(kept), notes: all.map((text, i) => ({ id: i + 1, text })) }); }, answer = (wanted, code, ...args) => says(review(dir, 'answer', ...args, '--pr', '7'), wanted, code);
+  notes('Bug | late.js:3 | the 10th | late', 'Small | late.js:1 | a | b', 'Bug | late.js:3 | the last day | late', 'Bug | late.js:3 | day 10 | late');
+  await answer(/the heavier one stays: answer 2 same 3/, 2, '3', 'same', '2'); await answer(/the number of the note that stays/, 2, '3', 'same', '3'); await answer(/same as 1\. The page tells the fault once/, 0, '3', 'same', '1'); await answer(/the number of the note that stays/, 2, '1', 'same', '3'); await answer(/other notes are the same as 1/, 2, '1', 'same', '4'); await answer(/same as 1/, 0, '4', 'same', '1');
+  const once = await page(/^Do not merge yet: note 1, C1\n1 small/, 0, ['| 3 | an empty day passes |\n', ''], ['✘ small: one', '✘ one']); assert.doesNotMatch(fs.readFileSync(new URL(/file:\S+/.exec(once)[0]), 'utf8'), /the last day: late/);
+  for (const flag of ['--help', '-h']) await says(review(newRepo({ files: NODE }), 'brief', flag), /^ticket <file[^]*answer <n> same <m>/, 0);
+  notes('Bug | late.js:3 | the 10th | late', 'Small | late.js:1 | a | b', 'Bug | late.js:2 | null | false'); await answer(/refused/, 0, '1', 'refused', 'late.js:2 x'); await answer(/refused/, 0, '3', 'refused', 'late.js:3 x'); await page(/^Do not merge yet: C1\n/, 0, good, also, ['✘ small: one', '✘ one']);
+});
+test('the comment of a review stays as it is when its page opens, and each copy works where the clipboard is shut', async () => {
+  const presses = {}, text = 'One case is left.', reply = { textContent: text }, go = { textContent: 'Copy', dataset: { copied: 'Copied' }, addEventListener: (_, press) => (presses.go = press) }, copied = [];
+  const box = () => ({ select() { copied.push(this.value); }, remove() {} }), see = class { observe() {} };
+  const document = { querySelectorAll: () => [], querySelector: (what) => ({ '.send pre': reply, '.go': go })[what], createElement: box, body: { append() {} }, execCommand: () => true, addEventListener: (_, press) => (presses.any = press) };
+  new Function('document', 'matchMedia', 'IntersectionObserver', 'navigator', 'setTimeout', fs.readFileSync(path.join(root, 'plan.js'), 'utf8'))(document, () => ({}), see, {}, () => {});
+  assert.equal(reply.textContent, text);
+  await presses.go(); const one = { textContent: 'Copy the comment', dataset: { take: 'The 10th', taken: 'Copied' }, matches: (what) => what === '.take' };
+  presses.any({ target: { closest: () => one } }); await new Promise(setImmediate);
+  assert.deepEqual([copied, go.textContent, one.textContent], [[text, 'The 10th'], 'Copied', 'Copied']);
 });
 test('the gate at the end names all that is missing at once; a whole part passes, stands above the plan, and only then the push is free', async () => {
   const dir = newRepo({ files: NODE, commit: true }), push = async (kind, wanted, talk = []) => { const r = await guard('git push -u origin fix/a', { cwd: dir, transcript: said(dir, talk) }); assert.equal(r.kind, kind, r.text); assert.match(r.text, wanted); };
