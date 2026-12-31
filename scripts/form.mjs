@@ -463,7 +463,7 @@ export function readPlan(text, { ticket, repo, windows = [] } = {}) {
       });
     }
     if (head && !rows.length) bad(n, 'this section has no row', FORM.ticket);
-    if (rows.length) sections.push({ own, name, pictures, rows });
+    if (rows.length || pictures.length) sections.push({ own, name, pictures, rows });
   }
   const shown = parts[2].filter((it) => it.picture?.id);
   for (const { n, picture } of shown) {

@@ -59,8 +59,13 @@ const declared = (text) =>
  * `alone`: only these files, not what uses them. `why(file)`: why CI does not run a test file, or ''. Then all such files run here.
  * `same`: the files whose code runs as before. They are linted, and choose no test.
  * `texts`: the files that got only other texts, each with the texts that stood there.
+ * `starts`: the files that start a .NET app and only got other services, each with the changed lines.
  */
-export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why, same = new Set(), texts: only = new Map() } = {}) {
+export function planFor(
+  top,
+  changed,
+  { alone = false, parts = own.partsOf(top), why, same = new Set(), texts: only = new Map(), starts = new Map() } = {},
+) {
   const known = parts ?? {},
     inPart = Map.groupBy(changed, (f) => own.partOf(known, f)),
     all = changed;
@@ -97,6 +102,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     bare: !parts,
     works: (files) => files.filter((f) => !same.has(f)),
     texts: only,
+    starts,
   };
   /** One lane of its own. Several groups of tests run one after the other in it. */
   plan.add = (dir, kind, cmd, groups = [undefined]) =>
@@ -108,6 +114,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
         folder: dir,
         name: `${kind} ${dir}`.trim() + (i ? ` ${i + 1}` : ''),
         files,
+        first: !i && groups.length > 1,
       })),
     );
   /**
@@ -118,13 +125,17 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     if (alone) near = near.filter((f) => files.includes(f));
     const names = files.filter((f) => !isTest(f)).map((f) => stem(f).toLowerCase()),
       named = near.filter((f) => files.includes(f) || names.some((n) => stem(f).toLowerCase().startsWith(n)));
-    const run = near.length <= MANY ? near : named.length ? named : near.slice(0, MANY);
+    const run = near.length <= MANY ? near : named.length ? named : near.slice(0, MANY),
+      later = !alone && run.length - named.length > 7 ? run.filter((f) => !named.includes(f)) : []; // what a change breaks first is told first
     const others = near.filter((f) => !run.includes(f)),
       rest = why ? others.filter((f) => why(f)) : [];
     plan.left.push(...others.filter((f) => !rest.includes(f)));
     plan.rest.push(...rest);
     plan.tests.push(...run, ...rest);
-    return [...(alone ? groupsOf(run.filter(has)) : [run.filter(has)]), ...groupsOf(rest.filter(has))].filter((group) => group.length);
+    return [
+      ...(alone ? groupsOf(run.filter(has)) : [run.filter((f) => has(f) && !later.includes(f)), later.filter(has)]),
+      ...groupsOf(rest.filter(has)),
+    ].filter((group) => group.length);
   };
   const each = (type, home, what) => {
     const mine = changed.filter((f) => type.test(f) && !E2E.test(f));
@@ -151,7 +162,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     if (!files.length) continue;
     let tests = [];
     if (part.tests) {
-      const chosen = planFor(top, files, { alone, parts: null, why, same, texts: only }); // as for any other project of this kind
+      const chosen = planFor(top, files, { alone, parts: null, why, same, texts: only, starts }); // as for any other project of this kind
       for (const list of ['tests', 'left', 'rest', 'server']) plan[list].push(...chosen[list]);
       const nearest = [...new Set(chosen.tests)].filter((f) => has(f) && !chosen.rest.includes(f));
       tests = [nearest, ...groupsOf([...new Set(chosen.rest)].filter(has))];
@@ -300,6 +311,23 @@ function node(plan, dir, files) {
   else if (groups.length && test) plan.add(dir, 'test', () => `${pm} test`, [groups.flat()]); // it takes no names, and runs them all
 }
 
+/** C# without its comments. A text keeps its `//`. */
+const uncommented = (text) => text.replace(/("(?:\\.|[^"\\\n])*")|\/\*[^]*?\*\/|\/\/[^\n]*/g, (_, kept) => kept ?? ' ');
+/** The addresses of the controllers in this code. `/users` alone also stands in the address of another service. */
+function routesOf(text) {
+  return [...text.matchAll(/\bclass\s+(\w+)Controller\b/g)].map(([, name]) => {
+    const route = /\[Route\(\s*@?"([^"]+)"/.exec(text)?.[1] ?? '/[controller]',
+      parts = route.replace(/^~?\/?/, '/').replace(/\[controller\]/gi, name);
+    return new RegExp(
+      parts
+        .split(/\{[^}]*\}/)
+        .map((it) => it.replace(/[^\w/]/g, '\\$&'))
+        .join('[^/"]+') + '(?![\\w-])',
+      'i',
+    );
+  });
+}
+
 function dotnet(plan, _, files) {
   const { top, has, read, tracked } = plan,
     projects = tracked.filter((f) => /\.(?:cs|fs)proj$/.test(f)),
@@ -326,9 +354,19 @@ function dotnet(plan, _, files) {
   plan.server.push(...product.filter((f) => /\.[cf]s$/.test(f)));
 
   const helpers = code.filter((f) => !product.includes(f) && !hasTests(f)), // what the tests themselves are built on
-    names = [...new Set(plan.works([...product, ...helpers]).flatMap((f) => [...declared(read(f)), stem(f)]))],
+    works = plan.works([...product, ...helpers]),
+    types = new Set(tracked.filter((f) => f.endsWith('.cs')).map(stem)),
+    names = [
+      ...new Set(
+        works.flatMap((f) =>
+          plan.starts.has(f)
+            ? (plan.starts.get(f).match(/\b[A-Z]\w+/g) ?? []).filter((n) => types.has(n))
+            : [...declared(read(f)), stem(f)],
+        ),
+      ),
+    ],
     about = any(names),
-    routes = names.filter((n) => /Controller$/.test(n)).map((n) => '/' + n.slice(0, -10).toLowerCase());
+    routes = works.flatMap((f) => routesOf(read(f)));
   const covered = new Set(suites); // what the test projects build along with them
   for (const x of covered) for (const r of refs.get(x) ?? []) covered.add(r);
   const lane = [],
@@ -336,8 +374,12 @@ function dotnet(plan, _, files) {
   for (const x of [...suites, ...[...touched].filter((t) => !covered.has(t))]) job('build', x, `build ${q(x)} -c Release -nologo -v m`); // not Debug: the running app locks its files there
   for (const s of suites) {
     const own = tracked.filter((f) => f.startsWith(dirOf(s)) && hasTests(f));
-    const near = own.filter((f) => files.includes(f) || about.test(read(f)) || routes.some((r) => read(f).toLowerCase().includes(r)));
-    for (const [i, run] of plan.choose(near, files).entries()) {
+    const near = own.filter((f) => {
+      const text = files.includes(f) || uncommented(read(f)); // a name in a comment uses nothing
+      return text === true || about.test(text) || routes.some((r) => r.test(text));
+    });
+    const groups = plan.choose(near, files);
+    for (const [i, run] of groups.entries()) {
       const classes = new Set(
         run.flatMap((f) => {
           const all = declared(read(f)),
@@ -350,7 +392,11 @@ function dotnet(plan, _, files) {
           'test',
           s,
           `test ${q(s)} -c Release --no-build -nologo --filter ${q(some.join('|'))} --logger ${q('console;verbosity=normal')}`,
-          { files: run, ...((i || k) && { name: `test ${stem(s)} ${[i + 1, ...(k ? [k + 1] : [])].join('.')}` }) },
+          {
+            files: run,
+            first: !i && groups.length > 1,
+            ...((i || k) && { name: `test ${stem(s)} ${[i + 1, ...(k ? [k + 1] : [])].join('.')}` }),
+          },
         );
     }
   }
@@ -429,6 +475,10 @@ export async function runPlan(lanes, reports) {
           r = { ...job, log, took: Math.round((Date.now() - from) / 1000), ...out };
         done.push(job.kind === 'test' ? { ...r, ...resultOf(r) } : r);
         if (r.code !== 0 && r.kind === 'build') break;
+        if (r.code !== 0 && job.first) {
+          done.unrun = [...(done.unrun ?? []), lane.slice(lane.indexOf(job) + 1)];
+          break; // what the change broke is known: that comes first
+        }
       }
   };
   try {
@@ -463,6 +513,16 @@ function logicChanged(top, sha, files) {
 
 /** Where the texts of a page lie, for each language, and the tests about them. */
 const TEXTS = /(?:^|[/._-])(?:i18n|locales?|lang(?:uage)?s?|translations?|messages)(?=[/._-])/i;
+/** The files that start a .NET app where only services came in or went out: they concern these services, not each test that starts the app. */
+function startsOf(top, from) {
+  const LINE = /^.\s*(?:using\s[\w.= ]+;|\/\/.*|(?:[\w.]*\.)?(?:Try)?Add(?:Keyed)?(?:Scoped|Singleton|Transient|HostedService)\b.*;|)\s*$/;
+  return new Map(
+    lib
+      .diffOf(top, from)
+      .filter(({ file, lines }) => /(?:^|\/)(?:Program|Startup)\.cs$/.test(file) && lines.length && lines.every((l) => LINE.test(l)))
+      .map(({ file, lines }) => [file, lines.join('\n')]),
+  );
+}
 /** Files where only texts changed or came in, such as those of a language: each with the texts of the lines that went out. */
 function textsOnly(top, from) {
   const LINE = /^\s*(?:['"]?[\w$.-]+['"]?\s*:\s*)?(['"`])((?:\\.|(?!\1|\$\{).)*)\1\s*[,;]?\s*(?:\/\/.*)?$/,
@@ -732,8 +792,15 @@ async function main(args) {
       tracked: git(top, ['ls-files', '-z']).split('\0').filter(Boolean),
       read: (f) => texts.get(f) ?? texts.set(f, lib.textOf(path.join(top, f))).get(f),
     }),
-    whole = planFor(top, changed, { why: ci, same: since(base.sha), texts: textsOnly(top, base.sha) }),
-    plan = last ? planFor(top, [...new Set([...fresh, ...redThen])], { why: ci, same: since(last), texts: textsOnly(top, last) }) : whole;
+    whole = planFor(top, changed, { why: ci, same: since(base.sha), texts: textsOnly(top, base.sha), starts: startsOf(top, base.sha) }),
+    plan = last
+      ? planFor(top, [...new Set([...fresh, ...redThen])], {
+          why: ci,
+          same: since(last),
+          texts: textsOnly(top, last),
+          starts: startsOf(top, last),
+        })
+      : whole;
   const byCommand = whole.ownTests.length > 0;
   if (plan.unknown.length) {
     const folder = plan.unknown[0].split('/').slice(0, -1)[0] ?? '';
@@ -741,7 +808,7 @@ async function main(args) {
     return 2;
   }
 
-  const { done, red, lacks, old, apart } = await withServices(top, plan.tests, async () => {
+  const { done, red, lacks, old, apart, unrun } = await withServices(top, plan.tests, async () => {
     const done = plan.missing.length ? [] : await runPlan(plan.lanes, reports);
     await runAgain(
       top,
@@ -749,19 +816,30 @@ async function main(args) {
       reports + '-again',
       changed,
     );
+    const { unrun = [] } = done;
+    // It failed only beside the others: then nothing is broken, and the rest runs now.
+    if (unrun.length && !done.some((j) => j.code !== 0)) {
+      done.push(...(await runPlan(unrun, reports + '-rest')));
+      unrun.length = 0;
+    }
     const red = done.filter((j) => j.code !== 0),
       ignored = red.some((j) => j.kind === 'test') ? onlyHere(top) : [],
       lacks = ignored.filter((f) => unknownTo(red.flatMap(redFiles), top, f)),
       compared = red.length && !lacks.length && !red.some(cannotStart),
       { old, why: apart } = compared ? await redBefore(top, base.sha, red, ignored, proven) : { old: new Map(), why: '' };
-    return { done, red, lacks, old, apart };
+    return { done, red, lacks, old, apart, unrun: unrun.flat() };
   });
   const failed = red.filter((j) => !old.has(j) || old.get(j).length < j.failed), // one test that is red only here is enough
     tests = done.filter((j) => j.kind === 'test');
   const ran = testsIn(tests),
     skipped = tests.flatMap((j) => j.skipped),
     problems = [...plan.missing, ...failed.map((j) => failure(j, old.get(j)))],
-    notes = [];
+    notes = [],
+    waiting = unrun.flatMap((j) => j.files ?? []);
+  if (waiting.length)
+    problems.push(
+      `${waiting.length} more test file(s) did not run yet, because a test nearest to the change is red. The next check runs them`,
+    );
   const why = lacks.length ? `it uses ${few(lacks)}, which git ignores` : apart && apart + '. The next check tries only that again';
   if (why) notes.push('Whether a red test was red before this change too, nobody can say: ' + why);
   const late = done.flatMap((j) => j.late ?? []);
@@ -811,14 +889,14 @@ async function main(args) {
   const ok = !problems.length,
     // Nothing is wrong but tests whose files are known: the next check needs only these, and what changes until then.
     reds = failed.map((j) => redFilesOf(j, old.get(j))),
-    isOnly = problems.length === failed.length && reds.every((files) => files.length);
+    isOnly = problems.length === failed.length + (waiting.length ? 1 : 0) && reds.every((files) => files.length);
   if (!loose.length && !dirty(top).length && lib.treeOf(top) === tree)
     lib.writeJson(lib.checkFile(top, tree), {
       ok,
       why: problems.map((x) => x.split('\n')[0]).join('; '),
       into,
       at: Date.now(),
-      ...(isOnly && { red: [...new Set(reds.flat())] }),
+      ...(isOnly && { red: [...new Set([...reds.flat(), ...waiting])] }),
       before: names,
       proven,
     });

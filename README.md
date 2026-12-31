@@ -339,7 +339,7 @@ service('server', `-p 127.0.0.1:${port.server}:80 --add-host host.docker.interna
 ```
 
 - `keep: true` makes the first data of a database once. The first start builds its tables and its data as always, then Sanad keeps a copy on the PC where the app runs. Each later start, of any task, takes a fresh copy of it in seconds. The copy is made again when the start file, the data kept with `--always`, or a migration, seed or schema file changes. So what fills the database in the start file does nothing when its rows are there.
-- `--tmpfs` names the folder of the data. Sanad puts it into a volume of the container: the data stays when Docker starts again, and goes with the container.
+- `--tmpfs` names the folder of the data. Sanad puts it into a volume of the container: the data stays when Docker starts again, and goes with the container. The database of the tests stays in memory, and MySQL, MariaDB and Postgres get settings that never wait for the disk: measured, that halves the time of its tests.
 - The first line names the ports. Their numbers are free ones, and other ones for each task.
 - All starts at once in one `Promise.all`; `needs` holds back only what must wait.
 - A new commit builds and starts again only what has `files` that it changed. A page server takes new files by itself, so it has none.

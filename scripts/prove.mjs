@@ -38,6 +38,34 @@ const ownTests = (top) =>
     return planFor(top, changed).tests.filter((f) => changed.includes(f));
   }, []);
 
+/**
+ * What must stay when these lines go out in the middle of a statement: the brackets whose other half stands outside them, and the end of the
+ * statement that began above them. So the code still builds, and the rule alone is gone.
+ */
+function endOf(lines, from, to) {
+  const bare = (line) =>
+      line
+        .replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '')
+        .replace(/\/\/.*$/, '')
+        .trim(),
+    out = lines
+      .slice(from - 1, to)
+      .map(bare)
+      .join(' '),
+    above =
+      lines
+        .slice(0, from - 1)
+        .map(bare)
+        .filter(Boolean)
+        .at(-1) ?? '',
+    open = [];
+  let closes = '';
+  for (const sign of out.match(/[()[\]{}]/g) ?? [])
+    if ('([{'.includes(sign)) open.push(sign);
+    else if (!open.pop()) closes += sign;
+  const isInside = above && !/[;{}]$/.test(above);
+  return closes + open.join('') + (isInside && !open.length ? (/;$/.exec(out)?.[0] ?? '') : '');
+}
 /** Tries one rule and puts the file back. Gives what to say, and 0: proven, 1: not proven, 2: this shows nothing. */
 async function tryRule(copy, { file, from, to, instead, tests }) {
   const where = path.join(copy.dir, file),
@@ -46,7 +74,8 @@ async function tryRule(copy, { file, from, to, instead, tests }) {
     answer = (code, text) => ({ code, text: `prove: ${file}:${from}-${to} ${text}` });
   if (from < 1 || to < from || to > lines.length) return answer(2, 'has no such lines');
   if (!tests.length) return answer(1, 'NOT PROVEN: no test of this branch belongs to it. Write the test, or look wider with --wide');
-  lines.splice(from - 1, to - from + 1, ...(instead ? [instead] : []));
+  const rest = instead ?? endOf(lines, from, to);
+  lines.splice(from - 1, to - from + 1, ...(rest ? [rest] : []));
   fs.writeFileSync(where, lines.join('\n'));
   const failed = await failing(copy, tests),
     broken = failed?.find((j) => j.kind === 'build' || j.hung || !j.ran || BROKEN.test(j.text));
