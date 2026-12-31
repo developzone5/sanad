@@ -221,8 +221,9 @@ export async function ready(ports, docs, tree, wanted = []) {
   const before = pages.length;
   if (ports.page && !fs.existsSync(signInFile))
     throw new Error(`write ${signInFile}, then run this again. Its form stands in ${lib.ROOT}/README.md`);
-  const names = ports.page ? Object.keys(await roles()) : [],
-    unknown = wanted.find(({ role }) => role !== '-' && !names.includes(role));
+  const names = ports.page ? Object.keys(await roles()) : [];
+  for (const it of wanted) it.role = names.find((name) => name.toLowerCase() === it.role.toLowerCase()) ?? it.role;
+  const unknown = wanted.find(({ role }) => role !== '-' && !names.includes(role));
   if (unknown) throw new Error(`no role ${unknown.role}. There are: ${['-', ...names].join(', ')}`);
   if (wanted.length && !ports.page) throw new Error('the start file names no port with the name page');
   const entered = [];

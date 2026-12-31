@@ -136,7 +136,10 @@ export function timePart(cwd, isArabic) {
     tried = of((s) => s.tool === 'remote'),
     rows = [
       [plan, planned && lasted(planned - began - sum(waits.filter((w) => w.to <= planned)))],
-      [build, briefs.length && go && lasted(Math.max(0, briefs[0].from - go))],
+      [
+        build,
+        briefs.length && go && lasted(Math.max(0, briefs[0].from - go - sum(waits.filter((w) => w.from >= go && w.to <= briefs[0].from)))),
+      ],
       [reviews, reads.length && lasted(sum(reads))],
       [checks, count(tested)],
       [tries, count(tried)],

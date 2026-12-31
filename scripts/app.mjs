@@ -149,6 +149,17 @@ function fillAgain(which, only) {
 }
 
 const MEMORY = /--tmpfs[ =](\/[^\s:]+)\S*/;
+/** A database of the tests lives for minutes: it stays in memory, and never waits until the disk has a line. */
+const QUICK = [
+  [
+    /(?:^|[\s/])(?:mysql|mariadb)(?::\S+)?(?=\s|$)/,
+    '--skip-log-bin --sync-binlog=0 --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=0',
+  ],
+  [
+    /(?:^|[\s/])(?:postgres|postgis|pgvector|timescaledb)(?::\S+)?(?=\s|$)/,
+    '-c fsync=off -c synchronous_commit=off -c full_page_writes=off',
+  ],
+];
 /** The files that say how a database looks and what stands in it at first. */
 const SHAPES = /migrat|seed|schema|fixture|initiali[sz]|demo|\.(?:sql|prisma)$/i;
 /** The volume with the ready copy of a database. Its name changes with what goes in. */
@@ -194,7 +205,7 @@ const idOf = (name) => `${path.basename(stateDir(top))}-${path.basename(top)}-${
 /**
  * A throwaway container. Gives its name. A PC may stop it when nobody uses it; then it starts again.
  * With `build` its image is made from a folder of the commit, without what git ignores. `fill`: how it takes data, for `app fill`.
- * `--tmpfs` becomes a volume of the container: a database keeps its data when Docker starts it again. `keep`: each start takes its ready copy.
+ * `--tmpfs` becomes a volume of the container, but for the tests: a database keeps its data when Docker starts it again. `keep`: each start takes its ready copy.
  */
 async function service(name, args, { build = '', run = '', copy, files, needs, env = {}, url, fill, keep: isKept } = {}) {
   const id = idOf(name),
@@ -202,7 +213,8 @@ async function service(name, args, { build = '', run = '', copy, files, needs, e
     [, options, folder] = /^(.*?)(\S+)$/.exec(build) ?? [],
     settings = Object.keys(env).map((key) => `-e ${key} `); // their values stand in no command
   const [, database] = (!build && MEMORY.exec(args)) || [];
-  args = database ? args.replace(MEMORY, '-v $1') : args;
+  if (database && forTests) args = [args, QUICK.find(([image]) => image.test(args.replace(/-e \S+/g, '')))?.[1]].filter(Boolean).join(' ');
+  else if (database) args = args.replace(MEMORY, '-v $1');
   const from = Date.now();
   let turn = 0,
     up = false;

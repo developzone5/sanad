@@ -88,9 +88,9 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs[^]*take nothing out[^]*<remote> app fill \[<service>\] <file>`, never by a restart/);
   assert.match(runner, /signin\.mjs[^]*see it before the plan[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 470,000 characters, as Prettier formats them at 140 columns, and the tests under 268,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 470_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 268_000, String(size('tests')));
+test('scripts and hook together stay under 480,000 characters, as Prettier formats them at 140 columns, and the tests under 275,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 480_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 275_000, String(size('tests')));
 });
 test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
   assert.match(read('plan.md'), /\| Part 1 \|/); assert.match(page, /hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);

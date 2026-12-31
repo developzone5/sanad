@@ -331,17 +331,13 @@ async function there() {
       best = [isUsed, (p) => lib.textOf(p + '.txt') === owner, fs.existsSync, () => true];
     return best.map((fits) => rest.find((p) => fits(p))).find(Boolean) ?? free[0];
   };
-  /** What this job waits for, or '': the app or the tests in the same folder, the check before its prove, and memory, for all tasks. */
+  /** What this job waits for, or '': the app or the tests in the same folder, and memory, for all tasks. */
   const waitsFor = () => {
     if (Date.now() - came > LONGEST) return ''; // whatever happened there: no job waits forever
     const beside = mine().filter((r) => r.code === code);
     if (job.start && beside.some((r) => r.app || isTesting(r))) return 'another job of this task uses its work folder';
-    if (kind !== 'run') {
-      if (beside.some((r) => isApp(r) && !isReady(r))) return 'the app builds in the same work folder, and no other one is free';
-      const same = (which) => mine().some((r) => r.kind === which && r.commit === commit && (which === 'check' || isTesting(r)));
-      if (kind === 'prove' && same('check')) return 'first the check of the same commit';
-      if (kind === 'check' && same('prove')) return 'a prove of the same commit is at work';
-    }
+    if (kind !== 'run' && beside.some((r) => isApp(r) && !isReady(r)))
+      return 'the app builds in the same work folder, and no other one is free';
     if (job.quick) return '';
     const all = jobsThere(home).filter((r) => r.pid !== process.pid),
       busy = all.some((r) => !r.first && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r)))),
@@ -413,11 +409,6 @@ async function there() {
     const lost = job.names?.find((name) => !process.env[name] && !job.services.includes(name)); // the start file gives the others
     if (lost) throw new Error(`the setting ${lost} is only set here`);
     await bring(code);
-    if (kind === 'prove') {
-      // Its check may be on the way: both are started in one message.
-      writeJson(record, { ...me, code, waits: true });
-      while (Date.now() - came < 5000 && !mine().some((r) => r.kind === 'check')) await sleep(200);
-    }
     await turn();
   } catch (e) {
     await tell({ here: e.message });

@@ -125,6 +125,19 @@ test('no reviewer reads code that was not built, green and committed', async () 
   write(dir, 'late.js', green); await checked(dir, 0, /check: passed, 1 command\(s\), 0 test\(s\) ran/, '--warm'); await brief(/first the build/, 2);
   commit(dir, 'late.js', green); await checked(dir, 0, /passed, 1 command/, '--warm'); await brief(/Start the helper sanad:reviewer-one/, 0);
 });
+test('.NET: a name in a comment or the address of another service chooses no test, and a start file only the services that came in', () => {
+  const fact = (name, body) => `class ${name} { [Fact] void A() { ${body} } }`, dir = newRepo({ files: { 'App/App.csproj': '<Project />', 'App/UserService.cs': 'public class UserService {}', 'App/Mail.cs': 'public class Mail {}', 'App/UsersController.cs': '[Route("api/v{version:x}/[controller]")] class UsersController {}', 'App/Program.cs': 'services.AddScoped<IMail, Mail>();',
+    'T/T.csproj': '<Project>xunit<ProjectReference Include="../App/App.csproj" /></Project>', 'T/ATests.cs': fact('ATests', 'new UserService();'), 'T/BTests.cs': '/* UserService */ ' + fact('BTests', 'x("https://a.example"); // as UserService does, and Program.cs'), 'T/CTests.cs': fact('CTests', 'Get("https://graph.example/users/1");'), 'T/DTests.cs': fact('DTests', 'Get("/api/v1/users/1");'), 'T/ETests.cs': fact('ETests', 'new Factory<Program>();'), 'T/FTests.cs': fact('FTests', 'new Mail();') } });
+  const of = (file, starts) => planFor(dir, ['App/' + file], { starts }).tests.map((f) => f[2]).join('');
+  assert.deepEqual([of('UserService.cs'), of('UsersController.cs'), of('Program.cs'), of('Program.cs', new Map([['App/Program.cs', '+services.AddScoped<IMail, Mail>();']]))], ['A', 'D', 'E', 'F']);
+});
+test('the tests nearest to the change run first: red there, the rest waits for the next check, and nothing of it counts as passed', async () => {
+  const uses = (name, body = '') => `import test from 'node:test';\nimport assert from 'node:assert';\nimport { late } from '../late.js';\ntest('${name}', () => { late(1); ${body} });\n`, far = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`tests/far${i}.test.js`, uses('far ' + i, i ? '' : 'assert.equal(late(30), true);')]));
+  const dir = newRepo({ files: { ...PROJECT, ...far } }); lateAfter(dir, 20);
+  await checked(dir, 1, /check: FAILED.* 1 test\(s\) ran[^]*the 11th is late[^]*9 more test file\(s\) did not run yet, because a test nearest to the change is red/);
+  commit(dir, 'tests/late.test.js', LATE_TEST.replaceAll('11', '21')); await checked(dir, 0, /check: passed.* 1[01] test\(s\) ran/);
+  lateAfter(dir, 40); commit(dir, 'tests/late.test.js', uses('late')); await checked(dir, 1, /FAILED[^]*far 0/);
+});
 test('a second check runs only what changed since the last passed one, and still judges the whole branch', async () => {
   const dir = newRepo({ files: { ...NODE, 'tests/data.test.js': "import test from 'node:test';\nimport '../data.js';\ntest('saves', () => process.env.DATABASE_URL);\n", 'data.js': 'export const q = 1;\n' } });
   commit(dir, 'data.js', 'export const q = (db) => db.$queryRaw`x`;\n');
@@ -514,6 +527,7 @@ test('each window of the design stands in the plan, and at the end beside the on
   const html = () => pageIn(dir); assert.match(html(), /<div class="shots"><figure><label>[^]*<b>1<\/b><div><strong>The loans<\/strong><span[^>]*>it opens in a new window<\/span><button[^>]*data-step="1">[^]*From the design<\/i>[^]*<b>2<\/b>/);
   await keep(plan(pictures.trim().split('\n').reverse().join('\n') + '\n'), /^Kept: /, 0); assert.match(html(), /The loans<\/strong>[^]*Built in step 1<[^]*No loan<\/strong>/, 'in the order of the designer');
   const { heard: _, gaps: __, ...first } = readJson(gateFile(dir)); writeJson(gateFile(dir), first); const facts = moved.replace(/^(### Impact.*\n)/m, (head) => head + pictures).replace(/^(### Requirements.*\n)/m, (head) => head + row);
+  await keep(plan('').length ? file(moved.replace('## 2. The ticket\n', (head) => head + pictures).replace(/^(### Requirements.*\n)/m, (head) => head + row)) : '', /^Kept: /, 0); assert.equal(html().split('<figure>').length, 3, 'also above the first heading');
   await keep(file(facts), /^Kept: /, 0); assert.equal(html().split('<figure>').length, 3, 'a part that asks for nothing shows its pictures too'); assert.doesNotMatch(html(), /No value|Who writes each value/); await keep(plan(pictures), /^Kept: /, 0);
   lateAfter(dir, 9); passed(dir); writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true });
   const done = (more, wanted, code) => says(review(dir, 'done', file(`## What was done\nReaders see it.\n${more}\n| E1 | ✔ seen |\n| E2 | ✔ seen |\nNo link: a library\nNo decision: one line\n### The code from start to end\n| late.js | it let day 10 in | it stops day 10 |\n| a.js | x | y |\n\n✔ the 11th\n✘ nothing is left\n`)), wanted, code);
@@ -764,10 +778,10 @@ test('the page begins with the problem: a plan without it is refused, the task s
 test('the table of the time: what each step took, how long the developer was waited for, and what failed and ran again, with its reason', async () => {
   const dir = newRepo({ files: NODE, commit: true }), min = 60_000, start = Date.now() - 120 * min, at = (n) => start + n * min, talk = path.join(temp, 'claude', 'projects', 'p'); assert.equal(timePart(dir, false), '');
   for (const [tool, what, from, to, code = 0, why = ''] of [['review', 'plan', 9, 10], ['review', 'brief', 30, 30, 2], ['review', 'brief', 40, 40], ['check', '', 41, 46, 1, 'late | the 11th'], ['prove', '', 41, 44], ['review', 'add', 49, 50], ['check', '', 51, 55], ['remote', 'app wait', 56, 58]]) stamp(dir, { tool, what, from: at(from), to: at(to), code, why });
-  write(talk, 'me.jsonl', [['assistant', 10, []], ['user', 25, 'go'], ['user', 26, '<system-reminder>x</system-reminder>', { isMeta: true }]].map(([type, n, content, more]) => JSON.stringify({ type, timestamp: new Date(at(n)).toISOString(), message: { content }, ...more })).join('\n'));
+  write(talk, 'me.jsonl', [['assistant', 10, []], ['user', 25, 'go'], ['user', 26, '<system-reminder>x</system-reminder>', { isMeta: true }], ['assistant', 30, []], ['user', 32, 'and?']].map(([type, n, content, more]) => JSON.stringify({ type, timestamp: new Date(at(n)).toISOString(), message: { content }, ...more })).join('\n'));
   const env = { CLAUDE_CONFIG_DIR: path.join(temp, 'claude'), CLAUDE_CODE_SESSION_ID: 'me' }, old = { ...process.env }; Object.assign(process.env, env);
   const [en, ar] = [timePart(dir, false), timePart(dir, true)]; for (const name of Object.keys(env)) old[name] === undefined ? delete process.env[name] : (process.env[name] = old[name]);
-  for (const row of ['| The build | 15 min |', '| The reviews | 10 min |', '| The checks | 12 min (3×) |', '| The try-out | 2 min (1×) |', '| Waiting for you | 15 min |', '| `check` | 5 min | late / the 11th |']) assert.ok(en.includes(row), row + '\n' + en);
+  for (const row of ['| The build | 13 min |', '| The reviews | 10 min |', '| The checks | 12 min (3×) |', '| The try-out | 2 min (1×) |', '| Waiting for you | 17 min |', '| `check` | 5 min | late / the 11th |']) assert.ok(en.includes(row), row + '\n' + en);
   assert.match(ar, /^### الوقت\n[^]*\| الفحوص \| 12 min/); assert.equal(en.split('`check`').length, 2, 'only what failed');
   await review(dir, 'plan', planOf('x')); await run('scripts/check.mjs', ['--only', 'nowhere.js'], { cwd: dir }); assert.match(timePart(dir, false), /\| The plan \|[^]*\| `check --only` \|/);
 });
@@ -810,6 +824,10 @@ test('prove: several rules in one copy, and the real packages stay', async () =>
   assert.equal(sh(dir, 'worktree', 'list').split('\n').length, 1);
   lateAfter(dir, 20);
   await says(prove(dir, 'data', 'late.js:2', '--wide'), /the tests fail in the copy with every rule in place too, so nothing can be proven and no answer above counts/, 2);
+});
+test('prove takes the last piece of a statement out, and the statement still ends', async () => {
+  const dir = newRepo({ files: { ...NODE, 'late.js': "export const late = (day) =>\n  day !== null &&\n  Boolean(\n    day > 10);\n" }, commit: true });
+  await says(prove(dir, 'access', '--wide', 'late.js:4'), /late\.js:4-4 is proven/, 0);
 });
 test('prove takes a migration in SQL out too: any test of the branch may be about it', async () => {
   const dir = newRepo({ files: { ...PROJECT, 'db/1.sql': 'create table loans (id int);\n' } });
