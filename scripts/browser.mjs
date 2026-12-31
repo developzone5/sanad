@@ -67,8 +67,32 @@ export async function open(role = '', options = {}) {
   return page;
 }
 
+/** Runs in a page: only this window stays, so that nothing shows behind its round corners. Gives the styles to put back. */
+const alone = (window) => {
+  const old = [];
+  for (let it = window; it.parentElement; it = it.parentElement)
+    for (const other of [it.parentElement, ...it.parentElement.children])
+      if (other !== it) {
+        old.push([other, other.style.cssText]);
+        other.style.cssText += other === it.parentElement ? ';background:transparent!important' : ';visibility:hidden!important';
+      }
+  return old;
+};
+/** Runs in a design: the window that it draws on its board. */
+const windowOf = () => {
+  const sized = [...document.querySelectorAll('body *')].map((it) => [it, it.offsetWidth * it.offsetHeight, getComputedStyle(it)]),
+    board = innerWidth * innerHeight,
+    own = sized.filter(
+      ([, size, css]) =>
+        size > board * 0.15 &&
+        size < board * 0.97 &&
+        (css.boxShadow !== 'none' || parseFloat(css.borderRadius) > 4) &&
+        !/^(?:transparent|rgba\(.*, 0\))$/.test(css.backgroundColor),
+    );
+  return own.sort((a, b) => b[1] - a[1])[0]?.[0] ?? document.body;
+};
 /**
- * A picture of one window, cut to it. `target`: a locator, or its selector on this page. `design`: the file of a design, opened alone in a
+ * A picture of one window, cut to it. `target`: a locator, or its selector on this page; '' in a design: the largest thing with a frame of its own. `design`: the file of a design, opened alone in a
  * browser of its own that knows nothing of the app and may load only fonts. `width` and `height`: the size of the page then.
  */
 export async function shoot(target, file, { design, width = 1280, height = 900 } = {}) {
@@ -81,11 +105,15 @@ export async function shoot(target, file, { design, width = 1280, height = 900 }
     at = await other.newPage({ viewport: { width, height }, deviceScaleFactor: 2 });
     await at.goto(pathToFileURL(path.resolve(design)).href);
   }
-  const place = typeof target === 'string' ? at.locator(target).first() : target,
-    to = path.resolve(state, file);
-  await place.waitFor({ timeout: 10_000 });
+  const to = path.resolve(state, file),
+    place = !target ? null : typeof target === 'string' ? at.locator(target).first() : target;
+  if (place) await place.waitFor({ timeout: 10_000 });
+  else await at.waitForFunction(() => document.body.innerText.trim(), null, { timeout: 10_000 });
   await at.evaluate(() => document.fonts.ready.then(() => {}));
-  await place.screenshot({ path: to, animations: 'disabled' });
+  const one = place ? await place.elementHandle() : await at.evaluateHandle(windowOf);
+  const back = await one.evaluateHandle(alone);
+  await one.screenshot({ path: to, animations: 'disabled', omitBackground: true });
+  await back.evaluate((all) => all.forEach(([it, css]) => (it.style.cssText = css)));
   await other?.close();
   console.log('Picture: ' + to.replaceAll('\\', '/'));
   return to;

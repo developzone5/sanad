@@ -53,7 +53,6 @@ export function measure(file, kind, isAlone) {
     clearInterval(timer);
     const needs = readJson(file) ?? {},
       took = before - least;
-    if (/^run/.test(kind) && took < 0.5) return; // a small command waits for nobody, so nothing is kept about it
     if (!mixed || !(kind in needs)) writeJson(file, { ...needs, [kind]: took });
   };
 }

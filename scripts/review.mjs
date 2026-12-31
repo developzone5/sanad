@@ -36,6 +36,8 @@ const place = (kind, who) => `${folder}/${kind}-${who}.md`,
   ticketFile = folder + '/ticket.md',
   designFile = folder + '/design.json',
   gateFile = lib.gateFile(top),
+  /** A name to press, never an address in the middle of a text. */
+  firstLine = (name, page) => `Its first line, exactly so: **[${name}](${pathToFileURL(page)})**`,
   planPlaces = `${planFile}\nIts page: ${pathToFileURL(planPage)}`;
 // Two reviewers may hand in at the same moment: one waits for the other.
 fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -506,9 +508,11 @@ function repoOf(commit) {
       const declares = new RegExp(
         `\\b(?:function|def|func|fn|fun|static|public|private|protected|internal|async|const|export)\\b[^=;(]*\\b${name}\\s*(?:<[^>]*>)?\\s*[(=]`,
       );
-      const line = tryGit(top, ['grep', '-I', '-n', '-w', '-F', '-e', name, sha])
-        .split(/\r?\n/)
-        .find((it) => isProduct(it.split(':')[1] ?? '') && declares.test(it));
+      const found = tryGit(top, ['grep', '-I', '-n', '-w', '-F', '-e', name, sha])
+          .split(/\r?\n/)
+          .filter((it) => isProduct(it.split(':')[1] ?? '')),
+        isCommon = new Set(found.map((it) => it.split(':')[1])).size > 40, // a word of the language or its library, such as Select
+        line = !isCommon && found.find((it) => declares.test(it));
       return line ? line.split(':').slice(1, 3).join(':') : '';
     },
     /** The code that begins at this place, up to its end. */
@@ -555,22 +559,31 @@ function uses(...names) {
 }
 
 /** The windows of the design, so that none is forgotten: from the file of a canvas, a folder, or a text with one title in a line. */
-function design(from, ...words) {
+async function design(from, ...words) {
   const at = from && path.resolve(from);
   if (!at || !fs.existsSync(at))
     fail(`design <the downloaded design: its canvas file or its folder, or a text with the title of one window in a line> ["<word>" ...]`);
   const found = [],
-    see = (it, file) => {
+    see = (it, key) => {
       if (!it || typeof it !== 'object') return;
       const title = [it.title, it.name, it.label].find((text) => typeof text === 'string' && text.trim()),
         sized = [it.w ?? it.width, it.h ?? it.height].every((n) => typeof n === 'number');
-      if (title && sized) found.push({ title: title.trim(), file: [it.src, it.file, it.path, it.href].find((f) => typeof f === 'string') });
-      for (const more of Object.values(it)) see(more, file);
+      if (title && sized) {
+        const file = [it.src, it.file, it.path, it.href, key].find((f) => /\.\w+$/.test(f ?? ''));
+        found.push({
+          title: title.trim(),
+          file,
+          width: Math.ceil(it.w ?? it.width),
+          height: Math.ceil(it.h ?? it.height),
+          at: [it.y ?? 0, it.x ?? 0],
+        });
+      }
+      for (const [name, more] of Object.entries(it)) see(more, name);
     },
     open = (file) => {
       const text = textOf(file),
         data = lib.attempt(() => JSON.parse(text));
-      if (data) see(data, file);
+      if (data) see(data, '');
       else if (/\.(?:txt|md)$/i.test(file)) found.push(...text.split(/\r?\n/).flatMap((l) => (l.trim() ? { title: l.trim() } : [])));
     },
     files = fs.statSync(at).isDirectory() ? fs.readdirSync(at, { recursive: true }).map((f) => path.join(at, String(f))) : [at];
@@ -589,14 +602,28 @@ function design(from, ...words) {
     fail(
       `no window names ${wanted.join(', ') || 'the ticket'}. Which belong to it? design <file> "<word of their title>" ... There are:\n- ${others.join('\n- ')}`,
     );
-  const windows = mine.length ? mine : all;
+  // The order of the designer: the number in a title, else the place on the board.
+  const place = ({ title, at: [y, x] = [0, 0] }) => [Number(/^\W*(\d+)\b/.exec(title)?.[1] ?? 1e9), y, x],
+    windows = (mine.length ? mine : all).sort((a, b) => place(a).reduce((order, n, i) => order || n - place(b)[i], 0));
   lib.writeJson(designFile, { windows: windows.map((it) => it.title) });
   say(`The design has ${windows.length} window(s) for this ticket. The plan shows each one, and at the end the app beside it:`);
-  windows.forEach((it, i) => say(`D${i + 1} ${it.title}${it.file ? ` (${it.file})` : ''}`));
   if (mine.length && others.length) say(`Not in the list, look whether one belongs to it: ${others.slice(0, 40).join(' | ')}`);
-  say(
-    `Their pictures, cut to the window: import { shoot, close } from '${pathToFileURL(lib.ROOT + '/scripts/browser.mjs')}'. README.md shows how`,
-  );
+  const home = files.length > 1 ? at : path.dirname(at),
+    near = fs.readdirSync(home, { recursive: true }).map((f) => path.join(home, String(f)));
+  const { shoot, close } = await import('./browser.mjs');
+  fs.mkdirSync(folder, { recursive: true });
+  for (const [i, { title, file, width, height }] of windows.entries()) {
+    const own = file && near.find((f) => path.basename(f) === path.basename(file)),
+      line = (picture) => say(`D${i + 1} ${title}\n   ![D${i + 1} <name>](${picture}) | Step <n> | <what it cannot show>`);
+    if (own && isPicture(own)) line(own);
+    else if (own)
+      line(
+        await shoot('', `${folder}/D${i + 1}.png`, { design: own, width, height }).catch((e) => `no picture: ${e.message.split('\n')[0]}`),
+      );
+    else say(`D${i + 1} ${title}\n   Download ${file ?? 'its picture'} into ${home}, then run this again`);
+  }
+  await close();
+  say('Look at each picture. One is empty or not cut to its window? README.md shows shoot');
 }
 /** An address where a design lies. */
 const DESIGN = /https?:\/\/\S*(?:figma\.com|claude\.ai\/\S*(?:artifact|design)|sketch\.com|zeplin\.io|xd\.adobe|penpot|framer\.com)/i;
@@ -639,7 +666,7 @@ const HELPERS = { read: 'reader', judge: 'judge' },
   give = () => {
     const { tree, links } = readJson(lib.openedFile(top)) ?? {},
       seen = tree === lib.treeOf(top) && links?.join(' ');
-    return `Now end your turn with: ${seen ? `**See it first**: ${seen}, the login, the clicks, the fault they see there` : '**See it first**, as soon as the runner opened the page of the fault'}; then this link, the short version, your questions. No commit passes before they answer`;
+    return `Now end your turn. ${firstLine('The Plan', planPage)}. Then: ${seen ? `**See it first**: ${seen}, the login, the clicks, the fault they see there` : '**See it first**, as soon as the runner opened the page of the fault'}; then the short version, your questions. No commit passes before they answer`;
   };
 function plan(from) {
   if (!from) return say(textOf(lib.ROOT + '/plan.md'));
@@ -704,6 +731,10 @@ function plan(from) {
   });
   for (const it of read.wide) say(it);
   writePage('plan', withWords(text, told), { folders: [dir] });
+  // What the plan has and its page lost is a fault of this tool, and the developer would never know.
+  const there = textOf(planPage).split('<img ').length - 1,
+    wanted = [...text.matchAll(/^!\[[^\]]*\]\((?!https?:)/gm)].length;
+  if (there < wanted) say(`Tell the developer: the page shows ${there} of ${wanted} pictures. That is a fault of Sanad`);
   say(
     gaps
       ? `Kept: ${planPlaces}${gaps.length ? '\n' + give() : ''}`
@@ -934,7 +965,8 @@ function done(from) {
   );
   say(
     `End your turn now. The push waits until the developer has answered. Your last message, with nothing after it:
-- the problem in one everyday sentence, and the page ${pathToFileURL(planPage)}
+- ${firstLine('The Result', planPage)}
+- the problem in one everyday sentence
 - for each main example one line, who did what, and a table: the place, before (what was wrong, in brackets), now
 ${tries.join('\n') || '- no link, and why'}
 - the steps of each account, three at most, each with what you should see; then what is left, a line each
@@ -1042,7 +1074,9 @@ function answerPage(from) {
     name: `#${pr} ${review.title}`,
     url: review.url,
   };
-  say(`${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text, { review: shown })}`);
+  say(
+    `${stands.length - large.length} small note(s) stand. The page: ${writePage('page', text, { review: shown })}\nThe last line of your answer, exactly so: **[The Review](${pathToFileURL(folder + '/page.html')})**`,
+  );
 }
 
 if (!pr && process.env.SANAD_THERE === undefined)
@@ -1051,7 +1085,7 @@ const commands = { ticket, uses, design, plan, tech, read, judge, brief, add, an
   [command, ...rest] = args;
 try {
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);
-  commands[command](...rest);
+  await commands[command](...rest);
 } catch (e) {
   fail(e.message);
 }

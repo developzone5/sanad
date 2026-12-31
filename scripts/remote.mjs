@@ -25,6 +25,9 @@ const { git, readJson, sleep, tryGit, win, writeJson } = lib,
   MARK = '\u0001sanad '; // before each answer, because a login there may print lines of its own
 const BEAT = 30_000; // how often this PC says over the open line that it is still here
 const LOCKS = { 'package-lock.json': 'npm ci', 'pnpm-lock.yaml': 'pnpm i --frozen-lockfile', 'yarn.lock': 'yarn --frozen-lockfile' };
+/** A command that builds or tests. Nobody knows yet what it takes, so it waits for its turn as a check does. */
+const BIG =
+  /\b(?:dotnet|msbuild|gradlew?|mvnw?|cargo|vitest|jest|tsc|vite|webpack|pytest|(?:npm|pnpm|yarn|bun|go|docker)\b.*\b(?:build|test))\b/;
 const commandOf = (args) => args[0].replace('{tools}', path.dirname(ME));
 
 // ---- This PC ----
@@ -347,7 +350,7 @@ async function there() {
     return tooFull(freeThere() - soon, need(), busy);
   };
   /** The memory in GB that this kind of job took last time. */
-  const need = () => readJson(needs)?.[key] ?? (job.start || kind !== 'run' ? LIMITS.fullThere - LIMITS.spare : 0);
+  const need = () => readJson(needs)?.[key] ?? (job.start || kind !== 'run' || BIG.test(job.args[0]) ? LIMITS.fullThere - LIMITS.spare : 0);
   /** Waits for its turn, and says once why. */
   const turn = async () => {
     for (let said = ''; ; await sleep(1000)) {

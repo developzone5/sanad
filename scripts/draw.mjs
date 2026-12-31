@@ -25,6 +25,7 @@ const SAY = {
   byDesign: ['From the design', 'من التصميم'],
   byApp: ['From the app today', 'من التطبيق اليوم'],
   byTicket: ['From the ticket', 'من التذكرة'],
+  buildsIt: ['Built in step', 'تنبني في الخطوة'],
   sheet: ['Table of the ticket', 'جدول من التذكرة'],
   part: ['Part', 'الجزء'],
   missing: ['The ticket does not say it, and we must cover it', 'لم تذكره التذكرة، ولازم نغطيه'],
@@ -34,10 +35,6 @@ const SAY = {
     'حالات طلعت من الكود والبيانات، ولا يجيب عنها أي سطر في التذكرة.',
   ],
   same: ['The same cause in another place', 'نفس السبب في مكان ثاني'],
-  values: ['Who writes each value, and who shows it', 'من يكتب كل قيمة، ومن يعرضها'],
-  value: ['The value', 'القيمة'],
-  writes: ['Who writes it, and when', 'من يكتبها، ومتى'],
-  shows: ['Who shows it', 'من يعرضها'],
   stops: ['The request passes $ stops. The fault is at the red one', 'الطلب يمر على $ محطات، والخطأ في المحطة الحمراء'],
   guess: [
     'Its code and the solution stand below. Press another stop to see its code, or a word with dots to have it explained.',
@@ -214,14 +211,15 @@ export function drawPlan(plan, at) {
       plan.words,
     );
 
-  const toStep = (n) => `<button type="button" class="to" data-step="${n}">${say('step')} ${n}</button>`;
+  const toStep = (n, word = 'step') => `<button type="button" class="to" data-step="${n}">${say(word)} ${n}</button>`;
   /** Pictures, two in a row. Each says where it comes from, and which step builds it. */
   const shots = (pictures) =>
     pictures.length
-      ? `<div class="shots">${pictures
+      ? `<div class="shots">${[...pictures]
+          .sort((a, b) => a.id - b.id)
           .map(
             ({ id, name, file, cover, note }) =>
-              `<figure>${picture(name, file)}<figcaption>${id ? `<b>${id}</b>` : ''}<div><strong>${inline(name)}</strong>${note ? tag('span', note, inline(note)) : ''}${cover.steps.map(toStep).join('')}</div><i class="from">${say(id ? 'byDesign' : cover.today ? 'byApp' : 'byTicket')}</i></figcaption></figure>`,
+              `<figure>${picture(name, file)}<figcaption>${id ? `<b>${id}</b>` : ''}<div><strong>${inline(name)}</strong>${note ? tag('span', note, inline(note)) : ''}${cover.steps.map((n) => toStep(n, 'buildsIt')).join('')}</div><i class="from">${say(id ? 'byDesign' : cover.today ? 'byApp' : 'byTicket')}</i></figcaption></figure>`,
           )
           .join('')}</div>`
       : '';
@@ -277,7 +275,7 @@ export function drawPlan(plan, at) {
             );
           }),
           shown = shots(pictures);
-        return rows.every((row) => kindOf(row.cover) === 'info')
+        return !shown && rows.every((row) => kindOf(row.cover) === 'info')
           ? `<details class="part"><summary>${head}<span>${say('info')}</span></summary>${body.join('')}</details>`
           : `<div class="part">${head}${shown}${body.join('')}</div>`;
       });
@@ -308,19 +306,18 @@ export function drawPlan(plan, at) {
 
   function gaps() {
     const cases = plan.cases.map(({ id, what, how, at: from, cover }) => {
-        const [sign, seen] = at.seen.get(id) ?? [];
-        return line(
-          kindOf(cover),
-          what,
-          cover,
-          laid(how),
-          `<span class="seen">${inline(from)}</span>`,
-          seen ? p(`${sign} ${seen}`, 'tried') : '',
-        );
-      }),
-      values = plan.values.map((cells) => `<tr>${cells.map((cell) => tag('td', cell, inline(cell))).join('')}</tr>`).join('');
+      const [sign, seen] = at.seen.get(id) ?? [];
+      return line(
+        kindOf(cover),
+        what,
+        cover,
+        laid(how),
+        `<span class="seen">${inline(from)}</span>`,
+        seen ? p(`${sign} ${seen}`, 'tried') : '',
+      );
+    });
     return `<h2>${say('missing')}</h2>${plan.cases.length ? p(say('from'), 'big') : p(`${say('none')}: ${plan.nothing ?? ''}`, 'big')}<div class="part">${cases.join('')}</div>
-<div class="also"><strong>${say('same')}</strong> ${inline(plan.story.same ?? '')}</div>${values ? `<details class="values"><summary>${say('values')}</summary><table><tr><th>${say('value')}</th><th>${say('writes')}</th><th>${say('shows')}</th></tr>${values}</table></details>` : ''}`;
+<div class="also"><strong>${say('same')}</strong> ${inline(plan.story.same ?? '')}</div>`;
   }
 
   function way() {
@@ -348,7 +345,7 @@ export function drawPlan(plan, at) {
 
   function lesson() {
     const small = ({ name, small }) =>
-      `<h3>${inline(name || say('smaller'))}</h3><table><tr>${['use', 'not', 'because', 'any'].map((it) => `<th>${say(it)}</th>`).join('')}</tr>${small.map((cells) => `<tr>${cells.map((cell) => tag('td', cell, inline(cell))).join('')}</tr>`).join('')}</table>`;
+      `<h3 class="ask">${inline(name || say('smaller'))}</h3><div class="notes small">${small.map(([about, ...cells]) => `<div class="note"><h3>${inline(about)}</h3><dl>${['use', 'not', 'because', 'any'].map((it, i) => `<dt>${say(it)}</dt><dd class="${it}">${inline(cells[i])}</dd>`).join('')}</dl></div>`).join('')}</div>`;
     const whole = ({ name, lead, pair, cost, rule, check, answers }) =>
       `${anew()}<h2>${inline(name)}</h2><div class="big">${lead.map(laid).join('')}</div><h3 class="ask">${inline(cost)}</h3><div class="race">${pair
         .map((way) => {
