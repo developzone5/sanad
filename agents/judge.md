@@ -14,7 +14,7 @@ A developer who gets this plan must never answer with "but the ticket says so" o
    - A step: does its code really do all that the line says, for each person and each place it names, and does the user see it? A value that the back-end sends and the page does not show is not covered.
    - "Today": open that place. Does it do this already, in every case the line means?
    - "Info": does the line ask for nothing at all?
-   - A picture: is each text, icon, color and number in it a row, and does a step build it?
+   - A picture: open it. Is each text, icon, color and number in it built by the step beside it? A window that the design has and the plan does not show is a fault.
    - Does a step, or a word of the plan, do it another way than the line or the picture shows, even when it says so openly? That is a fault. The ticket and the design are built as they are.
    - Done to the letter, does the line show or open something to somebody who should not have it, such as private data? Then it needs a note below "Outside the ticket" (خارج التذكرة).
    What the plan decides, and neither the ticket nor the project says, is a question or such a note, never a decision of the plan. A note that a line of the ticket asks for is no note: it is built.

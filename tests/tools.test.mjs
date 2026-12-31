@@ -102,6 +102,29 @@ test('.NET: the projects that reach the change, the test classes that name it, a
   write(dir, 'tests/App.Tests/Clock.cs', 'class Clock {}'); write(dir, 'tests/App.Tests/OtherTests.cs', 'class OtherTests { [Fact] void B() { new Clock(); } }'); sh(dir, 'add', '.');
   assert.deepEqual(jobs(dir, 'tests/App.Tests/Clock.cs').tests, ['tests/App.Tests/OtherTests.cs'], 'a changed helper of the tests runs the tests that use it');
 });
+test('the tests of a page are those that import it, not those that only name it', async () => {
+  const files = { 'package.json': '{"scripts":{"test":"vitest run"},"devDependencies":{"vitest":"1"}}', 'node_modules/.bin/vitest': 'x', 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}',
+    'src/users.ts': 'export const users = 1;', 'src/kinds.ts': 'export type Kind = 1;', 'src/lib/index.ts': "export * from './deep';", 'src/lib/deep.ts': 'export const deep = 1;', 'src/i18n/ar.ts': "export default {\n  title: 'المستخدمون هنا',\n  other: 'شيء',\n};\n", 'src/i18n/index.ts': "import ar from './ar'; export const t = ar;",
+    'src/Page.tsx': "import { t } from '@/i18n';\nimport type { Kind } from './kinds';\nimport { users } from '@/users'; import { deep } from '@/lib';", 'src/App.tsx': "const Page = lazy(() => import('./Page'));",
+    'src/Page.test.tsx': "import { Page } from './Page'; test('a', () => 'المستخدمون هنا');", 'src/App.test.tsx': "import { App } from './App'; test('a');", 'src/mock.test.ts': "vi.mock('@/users'); test('a');", 'src/word.test.ts': "import { t } from '@/i18n'; test('users', () => go('/users/Page'));", 'src/i18n/keys.test.ts': "import ar from './ar'; test('a');", 'src/strange.test.ts': "import x from '#own/deep'; test('a');", 'bin/go.mjs': 'x', 'src/run.test.ts': "run('bin/go.mjs'); test('a');" };
+  const dir = newRepo({ files, commit: true }), of = (f, how) => planFor(dir, [path.posix.join('src', f)], how).tests.map((t) => t.slice(4)).sort();
+  assert.deepEqual(of('Page.tsx'), ['App.test.tsx', 'Page.test.tsx']); assert.deepEqual(of('users.ts'), ['App.test.tsx', 'Page.test.tsx', 'mock.test.ts']);
+  assert.deepEqual(of('lib/deep.ts'), ['App.test.tsx', 'Page.test.tsx', 'strange.test.ts'], 'an address that nobody can follow counts by its name'); assert.deepEqual(of('kinds.ts'), [], 'a type is for the type check'); assert.deepEqual(of('../bin/go.mjs'), ['run.test.ts']);
+  assert.equal(of('i18n/ar.ts').length, 4); assert.deepEqual(of('i18n/ar.ts', { texts: new Map([['src/i18n/ar.ts', ['المستخدمون هنا']]]) }), ['Page.test.tsx', 'i18n/keys.test.ts']);
+});
+test('other texts of a page run only the tests that hold them', async () => {
+  const test = (name, body) => `import test from 'node:test';\nimport '../lang/en.js';\ntest('${name}', () => { ${body} });\n`, en = (title, more = '') => `export const en = {\n  title: '${title}',\n${more}};\n`;
+  const dir = newRepo({ files: { ...PROJECT, 'lang/en.js': en('All loans'), 'tests/holds.test.js': test('holds', "'All loans';"), 'tests/far.test.js': test('far', '') } });
+  commit(dir, 'lang/en.js', en('Your loans')); await checked(dir, 0, /check: passed.* 1 test\(s\) ran/);
+  commit(dir, 'lang/en.js', en('Your loans', '  late: (day) => day > 10,\n')); await checked(dir, 0, /check: passed.* 2 test\(s\) ran/);
+});
+test('no reviewer reads code that was not built, green and committed', async () => {
+  const dir = newRepo({ files: { ...PROJECT, 'package.json': PROJECT['package.json'].replace('"scripts":{', '"scripts":{"typecheck":"node types.js",'), 'types.js': "import fs from 'node:fs'; process.exit(fs.readFileSync('late.js', 'utf8').includes('WRONG') ? 1 : 0);" } }), brief = (wanted, code) => says(review(dir, 'brief', '--small'), wanted, code);
+  await review(dir, 'plan', planOf('x')); commit(dir, 'late.js', PROJECT['late.js'] + '// WRONG\nexport const a = 1;\n'); await brief(/first the build and the types of this commit: node "[^"]*check\.mjs" --warm/, 2);
+  await checked(dir, 1, /check: FAILED[^]*typecheck[^]*0 test|FAILED/, '--warm'); await brief(/first the build/, 2); const green = PROJECT['late.js'] + 'export const a = 1;\n';
+  write(dir, 'late.js', green); await checked(dir, 0, /check: passed, 1 command\(s\), 0 test\(s\) ran/, '--warm'); await brief(/first the build/, 2);
+  commit(dir, 'late.js', green); await checked(dir, 0, /passed, 1 command/, '--warm'); await brief(/Start the helper sanad:reviewer-one/, 0);
+});
 test('a second check runs only what changed since the last passed one, and still judges the whole branch', async () => {
   const dir = newRepo({ files: { ...NODE, 'tests/data.test.js': "import test from 'node:test';\nimport '../data.js';\ntest('saves', () => process.env.DATABASE_URL);\n", 'data.js': 'export const q = 1;\n' } });
   commit(dir, 'data.js', 'export const q = (db) => db.$queryRaw`x`;\n');
@@ -469,8 +492,29 @@ test('review plan names each line that is not in its form, with the form, and th
   for (const [from, wanted] of [['، وعند إغلاق المكتبة `ClosingService.cs:9`', /write `DueDate` too, and part 3 does not say so: api\/ClosingService\.cs\./], ['، وصفحة الموظف `Desk.tsx:51`', /show `DueDate` too[^\n]*: web\/Desk\.tsx\./], ['![صورة الرفض](late.png)', /does not show this picture/], ['فتحتها: رسالة', /T10 is a file: open it and look\. It cannot be opened\? Ask/]]) { assert.ok(form.includes(from), from); await says(review(lib, 'plan', file(form.replace(from, ''))), wanted, 2); }
   await reviewed(lib, /^Kept/, 'plan', file(form.replace('، وصفحة الموظف `Desk.tsx:51`', '').replace('\n## 4.', '\nشيء ثاني: `Desk.tsx` يعرض يوم الحجز\n\n## 4.')));
   const uses = form.replace('+ if (loan.DueDate < today)', '+ if (IsOpen(today) && loan.DueDate < today)'); assert.notEqual(uses, form); // a rule of the project in a new place
-  await says(review(lib, 'plan', file(uses)), /starts to use `IsOpen`, a rule that the project has already, and part 3 does not say what it brings along/, 2); await reviewed(lib, /^Kept/, 'plan', file(uses.replace('| `DueDate` |', '| `IsOpen` | يفتح المكتبة الموظف `Guard.cs:1` | صفحة القارئ `Loans.tsx:22` |\n| `DueDate` |')));
+  await says(review(lib, 'plan', file(uses)), /starts to use `IsOpen`, a rule that the project has already at `api\/Guard\.cs:1`, and part 3 does not say what it brings along/, 2); await reviewed(lib, /^Kept/, 'plan', file(uses.replace('| `DueDate` |', '| `IsOpen` | يفتح المكتبة الموظف `Guard.cs:1` | صفحة القارئ `Loans.tsx:22` |\n| `DueDate` |')));
   await says(review(lib, 'ticket', file('# x\nno names\n')), /the line `Attachments: <name>, <name>` is missing/, 2);
+});
+test('review uses prints a rule, who writes and shows a value, and its row', async () => {
+  const dir = newRepo({ files: { 'api/Guard.cs': '//\n  public bool IsOpen(int day)\n  {\n    return day < closing;\n  }\n  int other;\n', 'api/Loan.cs': 'loan.DueDate = day;\nif (IsOpen(3)) x();\n', 'web/Loans.tsx': '//\n<b>{loan.dueDate}</b>\n' }, commit: true });
+  const out = await reviewed(dir, /^## IsOpen, at api\/Guard\.cs:2\n {2}public bool IsOpen\(int day\)\n {2}\{\n {4}return day < closing;\n {2}\}\nWritten/, 'uses', 'IsOpen', 'DueDate');
+  assert.match(out, /## DueDate\nWritten: api\/Loan\.cs:1\nShown: web\/Loans\.tsx:2\nThe row: \| `DueDate` \| [^|]*`api\/Loan\.cs:1` \| [^|]*`web\/Loans\.tsx:2` \|/); await says(review(dir, 'uses'), /uses <name>/, 2);
+});
+test('each window of the design stands in the plan, and at the end beside the one of the app', async () => {
+  const dir = newRepo({ files: NODE, commit: true }), at = path.join(temp, 'design'), link = 'https://www.figma.com/file/x', named = (lines) => file(TICKET.replace('## Requirements', `## Requirements\n${link}`)), canvas = (...titles) => write(at, 'canvas.json', JSON.stringify({ pages: [{ objects: titles.map((title) => ({ title, w: 700, h: 400, src: title + '.html' })) }] }));
+  await review(dir, 'ticket', named()); const row = `| T2 | the design | Opened: two windows |\n`, pictures = '![D1 The loans](one.png) | Step 1 | it opens in a new window\n![D2 No loan](two.png) | Step 1\n', moved = PLAN.replace(/\| T([2-9]) \|/g, (_, n) => `| T${Number(n) + 1} |`), plan = (more = '') => { const text = moved.replace(/^(### Requirements.*\n)/m, (head) => head + more + row); return file(text); };
+  for (const name of ['one.png', 'two.png', 'app.png']) write(temp, name, name);
+  const keep = (from, wanted, code) => says(run('scripts/review.mjs', ['plan', from], { cwd: dir }), wanted, code);
+  await keep(plan(), /the ticket names a design\. First list its windows[^\n]*review\.mjs" design/, 2);
+  canvas(...Array.from({ length: 9 }, (_, i) => 'Page ' + i)); await says(review(dir, 'design', at), /no window names TICKET-7\. Which belong to it\?[^]*- Page 8/, 2);
+  canvas('TICKET-7 loans', 'TICKET-7 loans copy', 'TICKET-7 empty', 'Another'); await reviewed(dir, /has 2 window\(s\)[^]*D1 TICKET-7 loans \(TICKET-7 loans\.html\)\nD2 TICKET-7 empty[^]*look whether one belongs to it: Another/, 'design', at);
+  await keep(plan(pictures.split('\n')[0] + '\n'), /part 2 lacks a picture of D2 "TICKET-7 empty"\. The design has 2 windows/, 2); await keep(plan(pictures.replace('| Step 1\n', '\n')), /nothing says what builds this window/, 2); await keep(plan(pictures), /^Kept: /, 0);
+  const html = () => pageIn(dir); assert.match(html(), /<div class="shots"><figure><label>[^]*<b>1<\/b><div><strong>The loans<\/strong><span[^>]*>it opens in a new window<\/span><button[^>]*data-step="1">[^]*From the design<\/i>[^]*<b>2<\/b>/);
+  lateAfter(dir, 9); passed(dir); writeJson(reviewFile(dir), { ...readJson(reviewFile(dir)), alone: true });
+  const done = (more, wanted, code) => says(review(dir, 'done', file(`## What was done\nReaders see it.\n${more}\n| E1 | ✔ seen |\n| E2 | ✔ seen |\nNo link: a library\nNo decision: one line\n### The code from start to end\n| late.js | it let day 10 in | it stops day 10 |\n| a.js | x | y |\n\n✔ the 11th\n✘ nothing is left\n`)), wanted, code);
+  await done('![D1](app.png) | same', /- 2: the window of the design with this number beside the one of the app/, 2); await done('![D1](gone.png) | same\nD2 | later', /- 1, 2: the window/, 2);
+  await done('![D1](app.png) | same\nD2 | not compared: no data for it', /complete/, 0);
+  assert.match(html(), /<div class="pair"><h3>The loans<em>✓ The same<\/em><\/h3><div class="shots"><figure><i class="from wanted">Wanted, from the design<\/i>[^]*<i class="from built">Built[^]*<h3>No loan<em class="differs">not compared: no data for it<\/em><\/h3><\/div>/);
 });
 test('a reader and a judge read the first plan once, and what they miss goes into the plan', async () => {
   const dir = newRepo({ files: NODE, commit: true }), plan = PLAN + '\n', read = (...more) => review(dir, 'read', file([...'123456'].map((n) => n + ' | an answer').concat(more).join('\n'))), judge = (...lines) => review(dir, 'judge', file(['Lines | fine | all read', 'Values | fine | none', ...lines].join('\n')));

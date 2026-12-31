@@ -8,7 +8,7 @@ import { root, run, sh, temp } from './help.mjs';
 const read = (...file) => fs.readFileSync(path.join(root, ...file), 'utf8'), page = read('SANAD.md');
 const size = (...folders) => folders.flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => read(d, f).length)).reduce((a, b) => a + b, 0);
 
-// The owner raised the numbers last on 2026-12-30.
+// The owner raised the numbers last on 2026-12-31.
 test('a session loads the page in parts under 10,000 characters, with the real folder and the language of the developer in it', async () => {
   // Claude Code cuts a hook's output at 10,000 characters, each one on its own: so the page comes whole.
   const parts = JSON.parse(read('hooks', 'hooks.json')).hooks.SessionStart.flatMap((s) => s.hooks).map((h) => h.args.slice(1));
@@ -88,9 +88,9 @@ test('the runner starts with the branch, before the plan, and it and the page kn
   assert.match(runner, /<remote> app wait/); assert.match(runner, /start\.mjs[^]*take nothing out[^]*<remote> app fill \[<service>\] <file>`, never by a restart/);
   assert.match(runner, /signin\.mjs[^]*see it before the plan[^]*the code is committed[^]*what a request proves with a request[^]*await open\(/);
 });
-test('scripts and hook together stay under 446,000 characters, as Prettier formats them at 140 columns, and the tests under 257,000', () => {
-  assert.ok(size('scripts', 'hooks') <= 446_000, String(size('scripts', 'hooks')));
-  assert.ok(size('tests') <= 257_000, String(size('tests')));
+test('scripts and hook together stay under 465,000 characters, as Prettier formats them at 140 columns, and the tests under 265,000', () => {
+  assert.ok(size('scripts', 'hooks') <= 465_000, String(size('scripts', 'hooks')));
+  assert.ok(size('tests') <= 265_000, String(size('tests')));
 });
 test('the page knows the parts of a big task, how a report comes in, and the push that replaces a commit', () => {
   assert.match(read('plan.md'), /\| Part 1 \|/); assert.match(page, /hands in its own report[^]*the line `Part 2 of 3`[^]*--force-with-lease=<branch>:<full id[^]*rebase --onto <new base>/);

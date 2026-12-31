@@ -340,18 +340,20 @@ async function there() {
       if (kind === 'check' && same('prove')) return 'a prove of the same commit is at work';
     }
     if (job.quick) return '';
-    const busy = jobsThere(home).some(
-        (r) => r.pid !== process.pid && !r.first && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r))),
-      ),
-      need = readJson(needs)?.[key] ?? (job.start || kind !== 'run' ? LIMITS.fullThere - LIMITS.spare : 0);
-    return tooFull(freeThere(), need, busy);
+    const all = jobsThere(home).filter((r) => r.pid !== process.pid),
+      busy = all.some((r) => !r.first && !r.waits && !(isApp(r) && (r.owner !== owner || isReady(r)))),
+      // What began a moment ago has not taken its memory yet: two big jobs never start into the same free memory.
+      soon = all.reduce((sum, r) => sum + (r.began > Date.now() - LIMITS.fresh ? r.need : 0), 0);
+    return tooFull(freeThere() - soon, need(), busy);
   };
+  /** The memory in GB that this kind of job took last time. */
+  const need = () => readJson(needs)?.[key] ?? (job.start || kind !== 'run' ? LIMITS.fullThere - LIMITS.spare : 0);
   /** Waits for its turn, and says once why. */
   const turn = async () => {
     for (let said = ''; ; await sleep(1000)) {
       const why = await alone(() => {
         const wait = waitsFor();
-        writeJson(record, { ...me, code, waits: wait });
+        writeJson(record, { ...me, code, waits: wait, ...(!wait && { began: Date.now(), need: job.quick ? 0 : need() }) });
         return wait;
       });
       if (!why) return;

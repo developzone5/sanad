@@ -99,6 +99,16 @@ function coverOf(cell) {
   };
 }
 
+/** `![D1 <name>](<file>) | Step 2 | <what it cannot show>`. D1: the first window of the design. */
+function pictureOf(line) {
+  const [, id, name, file, rest] = /!\[(?:D(\d+)\b[\s:.]*)?([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)\s*\|?\s*(.*)$/.exec(line) ?? [];
+  if (!file) return undefined;
+  const cells = rest.split('|').map((it) => it.trim()),
+    cover = coverOf(cells[0]),
+    isCover = cover.today || cover.steps.length + cover.asks.length + cover.parts.length;
+  return { id: Number(id ?? 0), name, file, cover, isCover: Boolean(isCover), note: cells.slice(isCover ? 1 : 0).join(' ') };
+}
+
 /** Lines of code, each with its sign. Lines without an explanation belong to the next one that has it. */
 export function rowsOf(code, arabic) {
   const rows = [];
@@ -129,6 +139,8 @@ const FORM = {
     '### Outside the ticket (خارج التذكرة), | Watch (انتبه) or Idea (اقتراح) | what you saw | what happens when it is left | your advice | the English words that add it to this task |, and when the developer added it | Step 5 |',
   ticket:
     '| T3 | what this one line says, translated | Step 1 |, a row for each line. Or Today `<file>:<line>`, Q1, Info, Opened: <what it shows>. A fourth cell: what it includes',
+  window:
+    '![D1 <its name in the language of the page>](<its picture, cut to the window>) | Step 2 | <only what the picture cannot show>, below the heading of the section that names the design',
   case: '| E3 | the case | what we do | `<file>:<line>` | Step 2 |',
   value: '| `Name` | who writes it, and when: `<file>:<line>` | who shows it: `<file>:<line>` |, or No value: <why>',
   stop: '2. **The service** what happens there to that person, then `<file>:<line>` and a code block; ✘ after the number at the one with the fault',
@@ -186,7 +198,7 @@ function opened(text, coded, repo, where = 'the shared branch') {
     if (isRow && (isRule(line) || isRule(lines[n + 1]) || !/[\p{L}\p{N}]/u.test(line))) continue; // the head of a table
     if (isRow) add({ cells: cellsOf(line).map((cell) => cell.replaceAll('\\|', '|')) });
     else if (/^###\s/.test(line)) add({ head: line.slice(4).trim() });
-    else add({ text: line.trim(), picture: /!\[([^\]]*)\]\((.+)\)/.exec(line)?.slice(1) });
+    else add({ text: line.trim(), picture: pictureOf(line) });
   }
   const named = (item, word) => WORDS[word].exec(item.text ?? '')?.[1],
     first = (i, word) => parts[i].map((it) => named(it, word)).find((it) => it && LETTERS.test(it));
@@ -236,9 +248,10 @@ function opened(text, coded, repo, where = 'the shared branch') {
 
 /**
  * Reads a plan. `ticket` comes from ticketOf, and `repo` says what the shared branch holds: without them only the form is read.
+ * `windows`: the titles of the windows that the design has.
  * Gives the parts, and in `faults` each line that is not so.
  */
-export function readPlan(text, { ticket, repo } = {}) {
+export function readPlan(text, { ticket, repo, windows = [] } = {}) {
   const { arabic, faults, blocks, bad, lacks, tell, parts, named, first, cut, isThere, check } = opened(text, [4, 5, 6], repo);
   for (const i of [1, 2, 3, 4, 5, 6, 8]) if (!parts[i].length) faults.push(`it has no part ${i}: a heading ## ${i}. with its lines`);
 
@@ -451,6 +464,17 @@ export function readPlan(text, { ticket, repo } = {}) {
     if (head && !rows.length) bad(n, 'this section has no row', FORM.ticket);
     if (rows.length) sections.push({ own, name, pictures, rows });
   }
+  const shown = parts[2].filter((it) => it.picture?.id);
+  for (const { n, picture } of shown) {
+    if (!picture.isCover) bad(n, 'nothing says what builds this window', FORM.window);
+    else proven(n, picture.cover, FORM.window);
+    if (!LETTERS.test(picture.name)) bad(n, 'the window has no name', FORM.window);
+    tell(n, picture.name);
+    tell(n, picture.note);
+  }
+  const unseen = windows.map((title, i) => `D${i + 1} "${title}"`).filter((_, i) => !shown.some((it) => it.picture.id === i + 1));
+  if (unseen.length)
+    lacks(2, `a picture of ${unseen.join(', ')}. The design has ${windows.length} windows, and each one is built`, FORM.window);
   if (ticket && parts[2].length) {
     const left = ticket.units.filter((unit) => !seen.has(unit.id));
     if (left.length)
@@ -488,6 +512,7 @@ export function readPlan(text, { ticket, repo } = {}) {
         for (const [, name] of c[0].matchAll(/`([^`]+)`/g))
           for (const [kind, files] of Object.entries(repo?.uses(name.trim()) ?? {})) {
             const left = files.filter((f) => !whole.includes(f.split('/').at(-1)));
+            if (files.length > 40) continue; // a word of the language or of the framework
             if (left.length && files.length > 12)
               wide.push(
                 `${files.length} files ${kind} \`${name}\`, too many to ask for each. Look yourself whether one is missing that matters, such as ${left.slice(0, 8).join(', ')}`,
@@ -540,13 +565,15 @@ export function readPlan(text, { ticket, repo } = {}) {
         ...stops.flatMap(({ blocks }) => blocks.flatMap(({ code }) => code.flatMap((line) => line.text.match(/[\w$]+(?=\()/g) ?? []))),
       ]);
     for (const step of way)
-      for (const name of new Set(calls('+')(step)))
-        if (!old.has(name) && !told.includes(name) && repo.defines(name))
+      for (const name of new Set(calls('+')(step))) {
+        const at = !old.has(name) && !told.includes(name) && repo.defines(name);
+        if (at)
           bad(
             step.n,
-            `this step starts to use \`${name}\`, a rule that the project has already, and part 3 does not say what it brings along`,
-            `| \`${name}\` | each condition in it, and who writes what it reads, and when: \`<file>:<line>\` | what this place shows from now on, also for what is over or old: \`<file>:<line>\` |`,
+            `this step starts to use \`${name}\`, a rule that the project has already at \`${at}\`, and part 3 does not say what it brings along. \`review uses ${name}\` prints its conditions, and who writes and shows them`,
+            `a row in part 3: | \`${name}\` | each condition in it, and who writes what it reads, and when: \`${at}\` | what this place shows from now on, also for what is over or old: \`<file>:<line>\` |`,
           );
+      }
   }
 
   // 6. The technical decision: both ways in code, with what each costs.

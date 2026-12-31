@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
-const USAGE = `ticket <file with the ticket and the developer's words, else its form is printed> | plan <file, else the form is printed> | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
+const USAGE = `ticket <file with the ticket and the developer's words, else its form is printed> | uses <name> ... | design <the downloaded design> | plan <file, else the form is printed> | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
 tech [<file with a technical plan>, else its form is printed] | read|judge [<file with the answers of that helper>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
 answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|Q1|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
 import fs from 'node:fs';
@@ -34,6 +34,7 @@ const place = (kind, who) => `${folder}/${kind}-${who}.md`,
   planFile = folder + '/plan.md',
   planPage = folder + '/plan.html',
   ticketFile = folder + '/ticket.md',
+  designFile = folder + '/design.json',
   gateFile = lib.gateFile(top),
   planPlaces = `${planFile}\nIts page: ${pathToFileURL(planPage)}`;
 // Two reviewers may hand in at the same moment: one waits for the other.
@@ -334,6 +335,16 @@ function show() {
   );
 }
 
+/** Nobody reads code that does not build: a minute here, or a read and a check for nothing. */
+function mustBuild(base) {
+  const tree = lib.treeOf(top),
+    builds = () => planFor(top, changedSince(top, base)).lanes.some((lane) => lane.some((job) => /^(?:build|types)$/.test(job.kind)));
+  if (fs.existsSync(lib.warmFile(top, tree)) || readJson(lib.checkFile(top, tree)) || !lib.attempt(builds, false)) return;
+  fail(
+    `first the build and the types of this commit: node "${lib.ROOT}/scripts/check.mjs" --warm. Red: fix it and commit, then this again`,
+  );
+}
+
 function brief(ticketOfPr) {
   const both = ['one', 'two'].map((who) => [who, who]),
     fresh = { at: Date.now(), reads: [], notes: [], outside: [], waiting: [] },
@@ -373,6 +384,7 @@ function brief(ticketOfPr) {
   tryGit(top, ['fetch', '-q', 'origin', shared.name]);
   const about = movedOn(commit, [shared.name]) + likeThese(shared.sha, commit);
   if (loose.length) say('Not committed, so nobody reads it: ' + loose.slice(0, 5).join(', '));
+  mustBuild(shared.sha);
   if (args.includes('--again')) {
     if (!review?.reads.length || review.waiting.length) fail('the first read is not finished yet');
     // After a push, such as for a comment of a colleague, one read of what is new.
@@ -489,17 +501,26 @@ function repoOf(commit) {
           sign !== '+' && !code.every((line) => texts.some((text) => line.split(/\.{3}|…/).every((it) => text.includes(bare(it))))),
       );
     },
-    /** Is there a function with this name in the product already? */
+    /** Where the product has a function with this name already, `<file>:<line>`, or ''. */
     defines(name) {
       const declares = new RegExp(
         `\\b(?:function|def|func|fn|fun|static|public|private|protected|internal|async|const|export)\\b[^=;(]*\\b${name}\\s*(?:<[^>]*>)?\\s*[(=]`,
       );
-      return tryGit(top, ['grep', '-I', '-n', '-w', '-F', '-e', name, sha])
+      const line = tryGit(top, ['grep', '-I', '-n', '-w', '-F', '-e', name, sha])
         .split(/\r?\n/)
-        .some((line) => isProduct(line.split(':')[1] ?? '') && declares.test(line));
+        .find((it) => isProduct(it.split(':')[1] ?? '') && declares.test(it));
+      return line ? line.split(':').slice(1, 3).join(':') : '';
+    },
+    /** The code that begins at this place, up to its end. */
+    bodyOf(place) {
+      const [name, line] = place.split(':'),
+        lines = (of(name)[0] ?? []).slice(line - 1, Number(line) + 39),
+        depth = lines[0]?.search(/\S/),
+        end = lines.findIndex((it, i) => i && it.trim() && it.search(/\S/) <= depth && !/^\s*[{)]/.test(it));
+      return lines.slice(0, end < 0 ? lines.length : end + (/^\s*[}\])]/.test(lines[end]) ? 1 : 0)).join('\n');
     },
     /** The product files that write a value with this name, and the pages that show it. */
-    uses(name) {
+    uses(name, withLines) {
       const word = /[\w$]+$/.exec(name)?.[0];
       if (!word) return {};
       const writes = new RegExp(`\\b${word}\\s*=(?![=>])|(?<![=!<>])=\\s*${word}\\.\\w|\\.${word}\\s*,|,\\s*${word}\\.\\w`),
@@ -507,15 +528,78 @@ function repoOf(commit) {
         handsOn = new RegExp(`^\\s*${word}\\s*[=:]\\s*[\\w.!?()]*\\.${word}\\s*,?\\s*$`),
         found = tryGit(top, ['grep', '-I', '-n', '-i', '-w', '-F', '-e', word, sha])
           .split(/\r?\n/)
-          .map((line) => /^[^:]*:([^:]+):\d+:(.*)$/.exec(line))
+          .map((line) => /^[^:]*:([^:]+):(\d+):(.*)$/.exec(line))
           .filter((it) => it && isProduct(it[1])),
-        files = (fits) => [...new Set(found.filter(([, f, line]) => fits(f, line)).map(([, f]) => f))];
+        files = (fits) => [...new Set(found.filter(([, f, , line]) => fits(f, line)).map(([, f, n]) => (withLines ? `${f}:${n}` : f)))];
       return { write: files((_, line) => writes.test(line) && !handsOn.test(line)), show: files((f) => PAGE.test(f)) };
     },
   };
 }
 /** A file that puts something before the eyes of a user. */
 const PAGE = /\.(?:tsx|jsx|vue|svelte|razor|cshtml|aspx|ascx|html|erb|twig|blade\.php)$/i;
+
+/** Before the plan is written: what each name of the code that the change decides by brings along, and the row of the plan for it. */
+function uses(...names) {
+  if (!names.length) fail('uses <name> ...: the rules, fields and columns that the change will read or write');
+  const repo = repoOf(),
+    some = (all = []) => all.slice(0, 15).join(', ') + (all.length > 15 ? `, and ${all.length - 15} more` : '');
+  for (const name of names) {
+    const place = repo.defines(name),
+      { write, show } = repo.uses(name, true),
+      first = (all) => `\`${all?.[0] ?? '<file>:<line>'}\``;
+    say(`## ${name}${place ? `, at ${place}\n${repo.bodyOf(place)}` : ''}`);
+    say(`Written: ${some(write) || 'nowhere'}\nShown: ${some(show) || 'on no page'}`);
+    say(`The row: | \`${name}\` | <who writes it, and when>: ${first(write)} | <who shows it>: ${first(show)} |\n`);
+  }
+  say('What a rule above reads is such a name too: ask for those now, in one call.');
+}
+
+/** The windows of the design, so that none is forgotten: from the file of a canvas, a folder, or a text with one title in a line. */
+function design(from, ...words) {
+  const at = from && path.resolve(from);
+  if (!at || !fs.existsSync(at))
+    fail(`design <the downloaded design: its canvas file or its folder, or a text with the title of one window in a line> ["<word>" ...]`);
+  const found = [],
+    see = (it, file) => {
+      if (!it || typeof it !== 'object') return;
+      const title = [it.title, it.name, it.label].find((text) => typeof text === 'string' && text.trim()),
+        sized = [it.w ?? it.width, it.h ?? it.height].every((n) => typeof n === 'number');
+      if (title && sized) found.push({ title: title.trim(), file: [it.src, it.file, it.path, it.href].find((f) => typeof f === 'string') });
+      for (const more of Object.values(it)) see(more, file);
+    },
+    open = (file) => {
+      const text = textOf(file),
+        data = lib.attempt(() => JSON.parse(text));
+      if (data) see(data, file);
+      else if (/\.(?:txt|md)$/i.test(file)) found.push(...text.split(/\r?\n/).flatMap((l) => (l.trim() ? { title: l.trim() } : [])));
+    },
+    files = fs.statSync(at).isDirectory() ? fs.readdirSync(at, { recursive: true }).map((f) => path.join(at, String(f))) : [at];
+  files.filter((f) => files.length === 1 || /\.json$/i.test(f)).forEach(open);
+  if (!found.length)
+    for (const f of files.filter((it) => /\.(?:html|png|jpe?g|webp|svg)$/i.test(it)))
+      found.push({ title: /<title>([^<]+)/i.exec(/html$/i.test(f) ? textOf(f) : '')?.[1].trim() ?? path.basename(f), file: f });
+  const all = [...new Map(found.map((it) => [it.title.toLowerCase(), it])).values()].filter((it) => !/\bcopy(?: \d+)?$/i.test(it.title)),
+    key = /\b[A-Z][A-Z\d]+-\d+\b/.exec(textOf(ticketFile))?.[0],
+    wanted = words.length ? words : [key].filter(Boolean),
+    mine = all.filter((it) => wanted.some((word) => it.title.toLowerCase().includes(word.toLowerCase()))),
+    others = all.filter((it) => !mine.includes(it)).map((it) => it.title);
+  if (!all.length)
+    fail('no window with a title is in it. Write the title of each window you see into a text file, one in a line, and give that');
+  if (!mine.length && others.length > 8)
+    fail(
+      `no window names ${wanted.join(', ') || 'the ticket'}. Which belong to it? design <file> "<word of their title>" ... There are:\n- ${others.join('\n- ')}`,
+    );
+  const windows = mine.length ? mine : all;
+  lib.writeJson(designFile, { windows: windows.map((it) => it.title) });
+  say(`The design has ${windows.length} window(s) for this ticket. The plan shows each one, and at the end the app beside it:`);
+  windows.forEach((it, i) => say(`D${i + 1} ${it.title}${it.file ? ` (${it.file})` : ''}`));
+  if (mine.length && others.length) say(`Not in the list, look whether one belongs to it: ${others.slice(0, 40).join(' | ')}`);
+  say(
+    `Their pictures, cut to the window: import { shoot, close } from '${pathToFileURL(lib.ROOT + '/scripts/browser.mjs')}'. README.md shows how`,
+  );
+}
+/** An address where a design lies. */
+const DESIGN = /https?:\/\/\S*(?:figma\.com|claude\.ai\/\S*(?:artifact|design)|sketch\.com|zeplin\.io|xd\.adobe|penpot|framer\.com)/i;
 
 /** Keeps the ticket, and gives each of its lines a number: the plan answers each one. */
 function ticket(from) {
@@ -569,13 +653,19 @@ function plan(from) {
     gone = [...text.matchAll(/!\[[^\]]*\]\(((?!https?:)[^()]+(?:\([^()]*\)[^()]*)*)\)/g)].map((m) => m[1]).filter((f) => !fs.existsSync(f)),
     told = ticketOf(textOf(ticketFile)),
     { gaps, heard, planned } = readJson(gateFile) ?? {},
-    read = readPlan(text, { ticket: told, repo: repoOf() }),
+    windows = readJson(designFile)?.windows,
+    read = readPlan(text, { ticket: told, repo: repoOf(), windows }),
+    noDesign = read.sections.some((it) => it.rows.some((row) => row.cover.without !== undefined && DESIGN.test(row.own.join()))),
     /** The questions that the ticket or the project answers already, as the judge found. */
     answered = (gaps ?? []).flatMap((gap) => /^Q\d+\s*\|\s*answered\s*\|\s*([^|]*?)\s*\|/i.exec(gap)?.[1] ?? []),
     /** The table of a split: each row begins with the number of its part. */
     parts = Math.max(0, ...[...text.matchAll(/^\s*\|[\s*`]*Part (\d+)[\s*`]*\|/gm)].map((m) => Number(m[1]))),
     faults = [
       LOCAL.test(text) && 'it holds a local address. Take it out',
+      !windows &&
+        !noDesign &&
+        told.units.some((unit) => DESIGN.test(unit.text)) &&
+        `the ticket names a design. First list its windows, so that none is forgotten: ${me} design <the downloaded design>`,
       !examples(text).includes('E1') && 'part 8 has no examples: | E1 | who did what, with real values | what must appear |',
       unreadable(text).length && unreadable(text).join(', ') + READABLE,
       ...answered
@@ -727,6 +817,25 @@ function withCode(part, { product, others }) {
   }
   return out.join('\n');
 }
+/** `![D1](<picture of the app>) | same`, or `D1 | not compared: <why>`: what the part says about each window of the design. */
+const builtIn = (part) =>
+  new Map(
+    part.split(/\r?\n/).flatMap((line) => {
+      const [, id, file, note = ''] =
+        /^[\s|>*-]*(?:!\[)?D(\d+)\b(?:[^\]|]*\]\(((?:[^()]|\([^()]*\))+)\))?\s*\|\s*(.*?)[\s|]*$/.exec(line) ?? [];
+      return id && /\p{L}{2}/u.test(note) ? [[Number(id), { line, file, note }]] : [];
+    }),
+  );
+/** Puts the window of the design beside the one of the app. `dir`: where the part lies. */
+function withPairs(part, kept, dir) {
+  const { sections } = readPlan(kept.slice(kept.search(/^## \**1\b/m))),
+    wanted = new Map(sections.flatMap((it) => it.pictures).map((it) => [it.id, it]));
+  for (const [id, { line, file, note }] of builtIn(part)) {
+    const { name = 'D' + id, file: from = '' } = wanted.get(id) ?? {};
+    part = part.replace(line, () => ['', '```pair', name, from, file ? path.resolve(dir, file) : '', note, '```', ''].join('\n'));
+  }
+  return part;
+}
 /** Does a line begin with this sign and say something? */
 const hasList = (part, sign) => new RegExp(`^[-*+ \\t]*${sign}.*\\p{L}{2}`, 'mu').test(part);
 
@@ -760,6 +869,10 @@ function done(from) {
     explainedFiles = part.split('\n').map((line) => fileOf(line, code.product)),
     /** What of a list the part does not hold, and the form it wants. */
     lacks = (list, holds, form) => [list.filter((it) => !holds(String(it))).join(', ')].filter(Boolean).map((these) => these + form);
+  const windows = readJson(designFile)?.windows ?? [],
+    built = builtIn(part),
+    isShown = ({ file, note } = {}) =>
+      file ? fs.existsSync(path.resolve(path.dirname(from), file)) : /^(?:not compared|لم تُ?قارن)\s*:/i.test(note);
   const missing = [
     ...points.map((p) => `${p.what}. Do: ${p.how}`),
     ...(read ? [] : [`the second read. Do: ${me} brief --again`]),
@@ -769,6 +882,11 @@ function done(from) {
       ': | E1 | ✔ what was seen |, or ✘ what went wrong, or why nobody tried it',
     ),
     ...lacks(unreadable(part), () => false, READABLE),
+    ...lacks(
+      windows.map((_, i) => i + 1),
+      (id) => isShown(built.get(Number(id))),
+      ': the window of the design with this number beside the one of the app, a line ![D1](<picture of the app>) | same, or what differs and why; or D1 | not compared: <why>',
+    ),
     ...lacks(
       (review?.notes ?? []).map((n) => n.id),
       (id) => numbers.includes(id),
@@ -800,10 +918,10 @@ function done(from) {
       `the link. Do: node "${lib.ROOT}/scripts/remote.mjs" app wait <role> <path> "<words that only this page shows>". There can be none: write the line No link: <why>`,
     );
   if (missing.length) fail('the hand-over is not complete. Missing:\n- ' + missing.join('\n- '));
-  const [, title, rest] = /^(#.*\n)?([^]*)$/.exec(kept);
+  const [, title, rest] = /^(# .*\n)?([^]*)$/.exec(kept);
   const time = timePart(top, isArabic(kept)),
     planned = rest;
-  writePage('plan', `${title ?? ''}\n${withCode(part, code)}\n\n${time}\n${planned}`.trim(), {
+  writePage('plan', `${title ?? ''}\n${withCode(withPairs(part, kept, path.dirname(from)), code)}\n\n${time}\n${planned}`.trim(), {
     folders: [path.dirname(from), gate.pictures ?? folder],
   });
   const back = planFor(top, [...code.product.keys()], { parts: null }).server; // in the order of the request
@@ -929,7 +1047,7 @@ function answerPage(from) {
 
 if (!pr && process.env.SANAD_THERE === undefined)
   process.on('exit', (code) => stamp(top, { tool: 'review', what: args[0] ?? '', from: began, to: Date.now(), code }));
-const commands = { ticket, plan, tech, read, judge, brief, add, answer, accept, show, done, walk },
+const commands = { ticket, uses, design, plan, tech, read, judge, brief, add, answer, accept, show, done, walk },
   [command, ...rest] = args;
 try {
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);

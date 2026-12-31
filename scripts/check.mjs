@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // check.mjs: builds, lints, checks types and runs the tests of what changed, with the project's own tools.
-const USAGE = `use nothing, or --warm <file> ...   only the first .NET build for these files, before the work starts
+const USAGE = `use nothing, or --warm [<file> ...]   only the build and the types, of these files or of the change: before the work starts, and before the reviewers
 --only <test file> ...   just these files, on the last commit; does not count for a push
 --commands <folder> --tests "<cmd> {files}" --quick "<cmd>"   the project's own way for this part (. is all of it): tried once, then kept
    --tests: instead of what check would run. {files} is the place of the chosen test files; the output must name its tests
@@ -11,6 +11,7 @@ const USAGE = `use nothing, or --warm <file> ...   only the first .NET build for
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { builtinModules } from 'node:module';
 import * as lib from './lib.mjs';
 import * as own from './own.mjs';
 import { ciFor, reasons } from './ci.mjs';
@@ -57,8 +58,9 @@ const declared = (text) =>
  * `parts` holds the project's own commands. Null: only choose the tests, whatever is installed here.
  * `alone`: only these files, not what uses them. `why(file)`: why CI does not run a test file, or ''. Then all such files run here.
  * `same`: the files whose code runs as before. They are linted, and choose no test.
+ * `texts`: the files that got only other texts, each with the texts that stood there.
  */
-export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why, same = new Set() } = {}) {
+export function planFor(top, changed, { alone = false, parts = own.partsOf(top), why, same = new Set(), texts: only = new Map() } = {}) {
   const known = parts ?? {},
     inPart = Map.groupBy(changed, (f) => own.partOf(known, f)),
     all = changed;
@@ -94,6 +96,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     ownTests: [],
     bare: !parts,
     works: (files) => files.filter((f) => !same.has(f)),
+    texts: only,
   };
   /** One lane of its own. Several groups of tests run one after the other in it. */
   plan.add = (dir, kind, cmd, groups = [undefined]) =>
@@ -148,7 +151,7 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
     if (!files.length) continue;
     let tests = [];
     if (part.tests) {
-      const chosen = planFor(top, files, { alone, parts: null, why, same }); // as for any other project of this kind
+      const chosen = planFor(top, files, { alone, parts: null, why, same, texts: only }); // as for any other project of this kind
       for (const list of ['tests', 'left', 'rest', 'server']) plan[list].push(...chosen[list]);
       const nearest = [...new Set(chosen.tests)].filter((f) => has(f) && !chosen.rest.includes(f));
       tests = [nearest, ...groupsOf([...new Set(chosen.rest)].filter(has))];
@@ -162,6 +165,83 @@ export function planFor(top, changed, { alone = false, parts = own.partsOf(top),
 function near({ tracked, read }, dir, files, mine) {
   const about = any(files.filter((f) => !isTest(f) && stem(f) !== '__init__').map(stem));
   return tracked.filter((f) => f.startsWith(dir) && mine(f) && isTest(f) && (files.includes(f) || about.test(read(f))));
+}
+
+/**
+ * Who uses a file of this folder: by the address in the import, the mock or the lazy import, not by its name. An address that nobody can
+ * follow, such as an unknown short form, counts for every file of that name: rather one test too many. A type disappears when the code
+ * runs: the type check covers it.
+ */
+function usersOf({ has, read, up, tracked }, dir, code, pkg) {
+  const known = new Set(code),
+    users = new Map(),
+    byName = Map.groupBy(code, (f) => (stem(f) === 'index' ? path.posix.basename(dirOf(f)) : stem(f)).replace(/\.d$/, '')),
+    outside = new Set([...builtinModules, ...Object.keys({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies })]),
+    ENDS = ['', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.vue', '.svelte'].flatMap((end) => [end, '/index' + end]),
+    short = [];
+  for (const f of tracked.filter(
+    (it) => /(^|\/)[tj]sconfig[^/]*\.json$/.test(it) && (dirOf(it) === './' ? '' : dirOf(it)).startsWith(dir),
+  )) {
+    const home = dirOf(f),
+      text = read(f),
+      base = /"baseUrl"\s*:\s*"([^"]*)"/.exec(text)?.[1] ?? '.';
+    for (const [, from, to] of text.matchAll(/"([^"\n]*)"\s*:\s*\[\s*"(\.{0,2}[^"\n]*)"/g))
+      if (from.endsWith('*') === to.endsWith('*'))
+        short.push([from.replace(/\*$/, ''), path.posix.join(home, base, to.replace(/\*$/, '')), from.endsWith('*')]);
+  }
+  const fileAt = (at) => {
+      const bare = at.replace(/^\.\//, '').replace(/\/$/, ''),
+        js = bare.replace(/\.([cm]?)js(x?)$/, '.$1ts$2'); // TypeScript names the file that will be there
+      return (
+        ENDS.map((end) => bare + end).find((f) => known.has(f)) ??
+        (known.has(js) ? js : js.endsWith('.ts') && known.has(js + 'x') ? js + 'x' : null)
+      );
+    },
+    /** The files behind one address. `isImport`: it stands where only an address can stand. */
+    behind = (user, address, isImport) => {
+      const at = address.replace(/(?<=.)[?#].*$/, '');
+      if (/^\.{1,2}(?:\/|$)/.test(at)) {
+        const to = path.posix.join(dirOf(user), at);
+        return to.includes('*') ? code.filter((f) => f.startsWith(to.slice(0, to.indexOf('*')))) : [fileAt(to)];
+      }
+      const ways = short.filter(([from, , more]) => (more ? at.startsWith(from) && (from || isImport) : at === from));
+      if (ways.length) {
+        const found = ways.map(([from, to]) => fileAt(to + at.slice(from.length))).filter(Boolean);
+        if (found.length) return found;
+      }
+      if (!isImport) return [];
+      const name = at
+        .split('/')
+        .slice(0, at.startsWith('@') ? 2 : 1)
+        .join('/');
+      if (
+        outside.has(name) ||
+        /^(?:node|https?|data|virtual):/.test(at) ||
+        (!/^[@~#$/]/.test(at) && !has('packages/' + name) && up(dir + 'x', (d) => has(d + 'node_modules/' + name)) !== null)
+      )
+        return [];
+      return byName.get(path.posix.basename(at).replace(/\.\w+$/, '')) ?? [];
+    };
+  for (const user of code) {
+    const text = read(user).replace(/^[ \t]*(?:import|export)\s+type\s[^;'"]*?from\s*['"][^'"\n]+['"]/gm, '');
+    const add = (address, isImport) => {
+      for (const f of behind(user, address, isImport)) if (f && f !== user) users.set(f, (users.get(f) ?? new Set()).add(user));
+    };
+    for (const [, address] of text.matchAll(
+      /(?:\bfrom|\bimport|\bimport\s*\(|\brequire(?:\.\w+)?\s*\()\s*(?:\/\*[^]*?\*\/\s*)?['"`]([^'"`\n]+)['"`]/g,
+    ))
+      add(address, true);
+    for (const [, address] of text.matchAll(/['"`]([^'"`\n\s]+)['"`]/g))
+      if (/^[.@~#$]/.test(address) || short.some(([from]) => from && address.startsWith(from))) add(address, false);
+    // A script that is started, by its path or its name.
+    for (const [, address] of text.matchAll(/['"`]([^'"`\n\s]+\.[cm]?[jt]sx?)['"`]/g)) {
+      const at = address.replace(/^.*\}/, '').replace(/^\.?\//, ''),
+        started = known.has(dir + at) ? [dir + at] : at.includes('/') ? [] : (byName.get(at.replace(/\.\w+$/, '')) ?? []);
+      for (const f of started) if (f !== user) users.set(f, (users.get(f) ?? new Set()).add(user));
+    }
+  }
+  // Any other file, such as package.json, counts by its name.
+  return (f) => (known.has(f) ? (users.get(f) ?? []) : code.filter((user) => read(user).includes(path.posix.basename(f))));
 }
 
 function node(plan, dir, files) {
@@ -197,16 +277,15 @@ function node(plan, dir, files) {
   else if (scripts.build) add('build', `${pm} run build`);
 
   const code = plan.tracked.filter((f) => f.startsWith(dir) && JS.test(f) && !E2E.test(f)),
-    seen = new Set(plan.works(files));
-  for (let wave = [...seen]; wave.length;) {
-    const from = any(
-      wave.map((f) => (stem(f) === 'index' ? path.posix.basename(dirOf(f)) : stem(f))),
-      '["\'`/]',
-      '(?:/index)?(?:\\.\\w+)?["\'`]',
-    );
-    wave = code.filter((f) => !seen.has(f) && from.test(read(f)));
-    wave.forEach((f) => seen.add(f));
-  }
+    usedBy = usersOf(plan, dir, code, pkg),
+    works = plan.works(files),
+    texts = works.filter((f) => plan.texts.has(f)),
+    seen = new Set(works.filter((f) => !plan.texts.has(f)));
+  for (const f of seen) for (const user of usedBy(f)) seen.add(user);
+  // Of a file that got other texts only: the tests that hold an old text, and those about the texts, such as "each language has each key".
+  const old = texts.flatMap((f) => plan.texts.get(f));
+  for (const f of code)
+    if (isTest(f) && (files.includes(f) || (texts.length && (TEXTS.test(f) || old.some((text) => read(f).includes(text)))))) seen.add(f);
   const groups = plan.choose([...seen].filter(isTest), files),
     names = (some) => some.map((f) => q(rel(f))).join(' '),
     test = scripts.test ?? '';
@@ -342,11 +421,12 @@ export async function runPlan(lanes, reports) {
         const log = path.join(reports, job.name.replace(/[^\w.-]/g, '_') + '.log'),
           set = (await job.ready?.(env, reports)) ?? { env };
         begun.add(set);
+        const from = Date.now();
         if (set.failed) fs.writeFileSync(log, set.failed);
         const out = set.failed
             ? { code: 1, text: set.failed }
             : await lib.runToLog(job.run ?? job.cmd, { cwd: job.cwd, env: set.env, log }),
-          r = { ...job, log, ...out };
+          r = { ...job, log, took: Math.round((Date.now() - from) / 1000), ...out };
         done.push(job.kind === 'test' ? { ...r, ...resultOf(r) } : r);
         if (r.code !== 0 && r.kind === 'build') break;
       }
@@ -379,6 +459,26 @@ function logicChanged(top, sha, files) {
       side = (sign) => lines.filter((l) => l[0] === sign).map((l) => bare(l.slice(1)));
     return side('+').join('') !== side('-').join('');
   });
+}
+
+/** Where the texts of a page lie, for each language, and the tests about them. */
+const TEXTS = /(?:^|[/._-])(?:i18n|locales?|lang(?:uage)?s?|translations?|messages)(?=[/._-])/i;
+/** Files where only texts changed or came in, such as those of a language: each with the texts of the lines that went out. */
+function textsOnly(top, from) {
+  const LINE = /^\s*(?:['"]?[\w$.-]+['"]?\s*:\s*)?(['"`])((?:\\.|(?!\1|\$\{).)*)\1\s*[,;]?\s*(?:\/\/.*)?$/,
+    only = new Map();
+  for (const { file, lines } of lib.diffOf(top, from)) {
+    const moved = lines.filter((l) => /^[+-]/.test(l) && l.slice(1).trim());
+    if (TEXTS.test(file) && !isTest(file) && moved.length && moved.every((l) => LINE.test(l.slice(1))))
+      only.set(
+        file,
+        moved
+          .filter((l) => l[0] === '-')
+          .map((l) => LINE.exec(l.slice(1))[2].replace(/\\(.)/g, '$1'))
+          .filter((text) => text.length > 3),
+      );
+  }
+  return only;
 }
 
 const firstLines = (text) => {
@@ -584,23 +684,30 @@ async function main(args) {
     return 0;
   }
   if (args[0] === '--try' && process.env.SANAD_THERE) return tryOut(top, args[1] === '.' ? '' : args[1]);
-  if (args.length && (!['--warm', '--only'].includes(args[0]) || !args[1])) throw new Error(USAGE);
-  const named = args.slice(1).map((f) => lib.inRepo(top, f));
+  if (args.length && args[0] !== '--warm' && (args[0] !== '--only' || !args[1])) throw new Error(USAGE);
+  const isWarm = args[0] === '--warm',
+    named = isWarm && !args[1] ? changedSince(top, lib.baseOf(top).sha) : args.slice(1).map((f) => lib.inRepo(top, f)),
+    /** This code builds: the reviewers and the app may start on it. The second PC has exactly this commit; here no changed file may lie beside it. */
+    builds = (code, exact) => {
+      if (isWarm && code === 0 && (exact || dirty(top).every((l) => l.startsWith('??'))))
+        lib.writeJson(lib.warmFile(top, tree), { at: Date.now() });
+      return code;
+    };
   if (args[0] === '--only' && dirty(top).length) throw new Error('commit first: --only runs the last commit');
   const fits = () => fitsHere(top, args.length ? named : changedSince(top, lib.baseOf(top).sha)),
-    there = await elsewhere('check', [...args.slice(0, 1), ...named], args[0] === '--warm' ? {} : { fits });
-  if (there !== null) return there;
+    there = await elsewhere('check', [...args.slice(0, 1), ...named], isWarm ? {} : { fits });
+  if (there !== null) return builds(there, true);
   if (args.length) {
-    const warm = args[0] === '--warm',
+    const warm = isWarm,
       plan = planFor(top, named, { alone: !warm }),
-      lanes = plan.lanes.map((lane) => lane.filter((j) => (warm ? /^dotnet build/.test(j.cmd) : lane.some((x) => x.kind === 'test')))),
+      lanes = plan.lanes.map((lane) => lane.filter((j) => (warm ? /^(?:build|types)$/.test(j.kind) : lane.some((x) => x.kind === 'test')))),
       done = await withServices(top, warm ? [] : plan.tests, () => runPlan(lanes, reports + args[0])),
       ran = testsIn(done),
       problems = [...plan.missing, ...done.filter((j) => j.code !== 0).map((j) => failure(j))];
     if (!warm && !ran && !problems.length) problems.push('no test ran: none of these files holds one that I know');
     const first = `check: ${problems.length ? 'FAILED' : 'passed'}, ${done.length} command(s), ${ran} test(s) ran.`;
     console.log([first, ...problems, 'This does not count for a push.'].join('\n- '));
-    return exitOf(problems, done);
+    return builds(exitOf(problems, done));
   }
   const base = lib.baseOf(top),
     loose = dirty(top),
@@ -625,8 +732,8 @@ async function main(args) {
       tracked: git(top, ['ls-files', '-z']).split('\0').filter(Boolean),
       read: (f) => texts.get(f) ?? texts.set(f, lib.textOf(path.join(top, f))).get(f),
     }),
-    whole = planFor(top, changed, { why: ci, same: since(base.sha) }),
-    plan = last ? planFor(top, [...new Set([...fresh, ...redThen])], { why: ci, same: since(last) }) : whole;
+    whole = planFor(top, changed, { why: ci, same: since(base.sha), texts: textsOnly(top, base.sha) }),
+    plan = last ? planFor(top, [...new Set([...fresh, ...redThen])], { why: ci, same: since(last), texts: textsOnly(top, last) }) : whole;
   const byCommand = whole.ownTests.length > 0;
   if (plan.unknown.length) {
     const folder = plan.unknown[0].split('/').slice(0, -1)[0] ?? '';
@@ -699,6 +806,8 @@ async function main(args) {
   }
   if (whole.later.length) notes.push('Not run here, tell the developer: ' + few(whole.later));
 
+  const long = done.filter((j) => j.took > 30).sort((a, b) => b.took - a.took);
+  if (long.length) notes.push(`The longest: ${few(long.map((j) => `${j.name} ${j.took} s`))}`);
   const ok = !problems.length,
     // Nothing is wrong but tests whose files are known: the next check needs only these, and what changes until then.
     reds = failed.map((j) => redFilesOf(j, old.get(j))),

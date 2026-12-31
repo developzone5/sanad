@@ -81,10 +81,10 @@ export const says = async (ran, wanted, code) => { const r = await ran; assert.m
 let busy = 0; const queue = [];
 /** The hook's answer to one command: { kind: 'none' | 'ask' | 'deny', text }. Eight at a time. */
 export async function guard(command, how = {}, again = true) {
-  const { cwd, tool = 'Bash', transcript = '' } = how;
+  const { cwd, tool = 'Bash', transcript = '', more } = how;
   if (busy >= 8) await new Promise((go) => queue.push(go));
   busy++;
-  const { out } = await run('hooks/guard.mjs', [], { cwd, input: JSON.stringify({ tool_name: tool, tool_input: { command }, cwd, transcript_path: transcript }) });
+  const { out } = await run('hooks/guard.mjs', [], { cwd, input: JSON.stringify({ tool_name: tool, tool_input: { command, ...more }, cwd, transcript_path: transcript }) });
   busy--; queue.shift()?.();
   if (!out) return { kind: 'none', text: '' };
   const { hookSpecificOutput: answer = {}, systemMessage = '' } = JSON.parse(out);
