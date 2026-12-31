@@ -2,7 +2,7 @@
 // review.mjs: keeps the plan and its page, writes the brief of each reviewer, keeps the open notes, and is the one gate at the end.
 const USAGE = `ticket <file with the ticket and the developer's words, else its form is printed> | uses <name> ... | design <the downloaded design> | plan <file, else the form is printed> | brief [--small|--again|--pr <number> [<file with the ticket>]] | add <one|two|again> [<file>, else standard input] | show
 tech [<file with a technical plan>, else its form is printed] | read|judge [<file with the answers of that helper>, else standard input] | done <file with "What was done"> | done --pr <number> <file with the comments of colleagues, each with your verdict>
-answer <n> fixed | answer <n> refused "<file>:<line> <why>" | accept <n|Q1|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
+answer <n> fixed | answer <n> refused "<file>:<line> <why>" | answer <n> same <m> --pr <number> | accept <n|Q1|check|read|one|base> "<words the developer typed>" | walk [<file> they have seen]`;
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -434,6 +434,16 @@ function hasProof(why) {
 function answer(id, verdict, words = '') {
   const note = review?.notes.find((n) => n.id === Number(id)),
     why = words.trim().replace(/\s+/g, ' ');
+  if (note && pr && verdict === 'same') {
+    const first = review.notes.find((n) => n.id === Number(why));
+    if (!first || first === note || first.answer) fail(`answer ${id} same <m>: the number of the note that stays and tells the same fault`);
+    if (lib.isSmall(first) && !lib.isSmall(note)) fail(`the heavier one stays: answer ${first.id} same ${id}`);
+    if (review.notes.some((n) => n.answer === 'same as ' + id))
+      fail(`other notes are the same as ${id}, so it stays: answer ${first.id} same ${id}`);
+    note.answer = 'same as ' + first.id;
+    save();
+    return say(`note ${id}: ${note.answer}. The page tells the fault once.`);
+  }
   if (!note || !['fixed', 'refused'].includes(verdict))
     fail('answer <n> fixed, or answer <n> refused "<file>:<line> <why>", with the number of a note');
   if (verdict === 'refused' && !hasProof(why))
@@ -1023,7 +1033,7 @@ function answerPage(from) {
   if (review?.waiting.length !== 0) fail('both reports come first');
   const stands = review.notes.filter((n) => !n.answer),
     large = stands.filter((n) => !lib.isSmall(n)),
-    small = review.notes.filter((n) => !large.includes(n)).map((n) => ({ ...n, id: String(n.id) })),
+    small = review.notes.filter((n) => !large.includes(n) && !/^same/.test(n.answer)).map((n) => ({ ...n, id: String(n.id) })),
     outside = review.outside.map((text, i) => ({ id: 'O' + (i + 1), text }));
   if (!from) {
     Object.assign(review, commentsOf());
@@ -1084,6 +1094,10 @@ if (!pr && process.env.SANAD_THERE === undefined)
 const commands = { ticket, uses, design, plan, tech, read, judge, brief, add, answer, accept, show, done, walk },
   [command, ...rest] = args;
 try {
+  if (args.some((it) => /^(?:--help|-h)$/.test(it))) {
+    say(USAGE);
+    process.exit(0);
+  }
   if (!Object.hasOwn(commands, command)) fail('\n' + USAGE);
   await commands[command](...rest);
 } catch (e) {
