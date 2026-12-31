@@ -264,6 +264,10 @@ test('an open note goes out only with words the developer typed after it', async
   assert.equal(await kind({ ...typed, type: 'assistant' }), 'deny');
 });
 
+test('a program never gets the log of a session, and the refusal names the way', async () => {
+  const dir = newRepo({}); write(dir, 'log.jsonl', '{"text":"git push origin main"}'); write(dir, 'ok.json', '{}');
+  await all(dir, ['python x.py log.jsonl'], 'deny'); assert.match((await guard('python x.py log.jsonl', { cwd: dir })).text, /log\.jsonl names a push[^]*the downloaded file itself, or the Read tool/); await all(dir, ['python x.py ok.json'], 'none');
+});
 test('a long wait in front is refused, in every form; a short one and one in the background pass', async () => {
   const dir = newRepo({});
   await all(dir, ['sleep 45', 'npm -v; sleep 1m', 'echo a && sleep 30 && echo b'], 'deny'); await all(dir, ['sleep 5', 'until test -f a; do sleep 2; done'], 'none');

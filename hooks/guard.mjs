@@ -359,7 +359,13 @@ function judgeScripts(program, words) {
   const look = (text, name, from = base, commands = true) => {
     if (!text || seen.has(from + '\n' + name)) return;
     seen.add(from + '\n' + name);
-    if (sends(text.replace(/^[ \t]*(?:#|\/\/|\*|rem\b|::).*$/gim, ''))) refuseHidden(`The script ${name}`);
+    if (sends(text.replace(/^[ \t]*(?:#|\/\/|\*|rem\b|::).*$/gim, ''))) {
+      if (/\.(?:jsonl?|log|txt|md)$/i.test(name))
+        deny(
+          `${name} names a push, so no program gets it. Never parse the log of a session: use the downloaded file itself, or the Read tool.`,
+        );
+      refuseHidden(`The script ${name}`);
+    }
     if (commands) judgeAll(text, /\.ps1$/i.test(name), true, from);
   };
   const lookFile = (w) => {

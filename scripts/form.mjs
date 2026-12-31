@@ -146,6 +146,7 @@ const FORM = {
   stop: '2. **The service** what happens there to that person, then `<file>:<line>` and a code block; ✘ after the number at the one with the fault',
   step: '### 1. <what changes>, a line Why: <why>, `<file>:<line>`, a code block with - and + lines, then | Sara | ✔ what reaches her after it |',
   way: '✘ **<the way not taken>** 31: <what it costs>, then its code; ✔ **<our way>** 1: <what it costs>, then its code',
+  small: '| <what about> | <what we use> | <instead of> | <why> | <the rule for any project> |',
   check: 'Check: <a question>, then 2 or 3 lines - ✔ <answer> | <why>, with ✔ at one and ✘ at the others',
   ask: '### Q1 <question>, > <the words of the ticket>, Silent: <what it does not say, who loses what>, § `<file>:<line>` how the project does it today, - ★ <choice> | <who gets or loses what> | <reply in English>, - <choice> | ... | ...',
 };
@@ -580,8 +581,12 @@ export function readPlan(text, { ticket, repo, windows = [] } = {}) {
   const decisions = [],
     noDecision = first(6, 'noDecision');
   for (const [{ n, head }, items] of cut(parts[6]).slice(1)) {
-    const small = items.filter((it) => it.cells?.length > 3).map((it) => it.cells);
+    const rows = items.filter((it) => it.cells?.length > 3),
+      small = rows.map((it) => it.cells);
     if (small.length) {
+      for (const { n, cells } of rows)
+        if (cells.length !== 5 || !cells.every((cell) => LETTERS.test(cell)))
+          bad(n, 'a smaller decision has five cells, each with its words', FORM.small);
       decisions.push({ name: head, small });
       continue;
     }

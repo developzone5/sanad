@@ -4,7 +4,7 @@
   --care: light-dark(#8a5200, #eab868); --care-back: light-dark(#fff6e6, #33260f); --on-sign: light-dark(#fff, #120f1c);
 }
 html { scroll-behavior: smooth; scroll-padding-top: 2rem }
-body { display: grid; grid-template-columns: 11rem minmax(0, 68rem); justify-content: center; gap: 0 4rem; max-width: none; padding: 0 2.5rem 7rem; line-height: 1.85 }
+body { display: grid; grid-template-columns: 11rem minmax(0, max(68rem, 66vw)); justify-content: center; gap: 0 4rem; max-width: none; padding: 0 2.5rem 7rem; line-height: 1.85 }
 button { font: inherit; color: inherit; cursor: pointer; text-align: start } [hidden] { display: none !important } script { display: none }
 h1, h2, h3, h4, p { margin: 0 } h1 { max-width: 17em; font-size: clamp(2rem, 4.6vw, 3.4rem); font-weight: 700; line-height: 1.3; text-wrap: balance } h2 { max-width: 24em; font-size: clamp(1.5rem, 3vw, 2.1rem); font-weight: 700; line-height: 1.4; text-wrap: balance } h3 { font-size: 1.2rem; font-weight: 700; line-height: 1.6 }
 p { max-width: 40rem; text-wrap: pretty } .big { margin-top: .8rem; font-size: 1.15rem; color: var(--dim) } a { color: var(--link); text-underline-offset: .35em } i { font-style: normal }
@@ -40,7 +40,7 @@ details.part { margin-top: 1.5rem; border-block: 1px solid var(--line) } summary
 .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem 1.25rem; margin: 1.5rem 0 } .shots figure { margin: 0 } .shots label:not(:has(:checked)) { display: block; aspect-ratio: 74 / 62; padding: 1rem; border: 2px solid var(--line); border-radius: 16px; background: var(--panel) } .shots label:hover { border-color: var(--good) } .shots label:not(:has(:checked)) img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: top; border: 0 }
 .shots .from { flex: none; align-self: start; padding: .05rem .75rem; border-radius: 8px; background: var(--soft); color: var(--link); font-size: .85rem; font-weight: 600 } figcaption { display: flex; gap: .8rem; margin-top: .7rem } figcaption > b { color: var(--link) } figcaption div { flex: 1 } figcaption :is(strong, span) { display: block; line-height: 1.6 } figcaption span { color: var(--dim); font-size: .95rem } figcaption .to { margin: .4rem 0 0; margin-inline-end: .4rem; padding: .1rem .8rem; font-size: .9rem }
 .pair { margin: 2rem 0 0 } .pair h3 em { margin-inline-start: .9rem; color: var(--new); font-size: 1rem; font-style: normal; font-weight: 600 } .pair .differs { color: var(--care) } .pair .from { display: inline-block; margin-bottom: .5rem } .pair .built { background: var(--new-back); color: var(--new) } .pair .shots { margin-top: .8rem }
-.also { margin: 1.5rem 0 0; padding: 1rem 1.4rem; border-radius: 14px; background: var(--panel) } .also strong { display: block } .values { margin-top: 1rem }
+.also { margin: 1.5rem 0 0; padding: 1rem 1.4rem; border-radius: 14px; background: var(--panel) } .also strong { display: block }
 
 /* A text for the eye: a line for each sentence and numbers where the order counts. */
 .laid :is(ul, ol) { margin-block: 0; padding: 0; list-style: none } .laid > * + * { margin-top: 1.1rem !important } .laid li { position: relative; line-height: 1.75; text-wrap: pretty } .laid ul { display: grid; gap: .55rem; max-width: 44rem } .lines > li { padding-inline-start: 1.25rem } .lines > li::before { content: ''; position: absolute; inset-inline-start: 0; top: .72em; width: .45rem; height: .45rem; border-radius: 50%; background: var(--good) }
@@ -74,6 +74,7 @@ details.part { margin-top: 1.5rem; border-block: 1px solid var(--line) } summary
 
 /* What stands outside the ticket: a warning or an idea, and the button that adds it. */
 .notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 1.25rem; margin: 2rem 0 0 } .note { display: grid; grid-template-rows: subgrid; grid-row: span 4; gap: .8rem; justify-items: start; padding: 1.5rem 1.6rem 1.6rem; border: 2px solid var(--line); border-radius: 18px; background: var(--back) } .note.care { border-color: var(--care) }
+.notes.small { grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)) } .small .note { display: block } .small .use { color: var(--new); font-weight: 700 } .small .not { color: var(--out) }
 .note .kind { padding: .1rem .95rem; border-radius: 9px; background: var(--soft); color: var(--link); font-weight: 700 } .note.care .kind { background: var(--care-back); color: var(--care) } .note dl { margin: 0 } .note dt { color: var(--dim); font-size: .95rem } .note dd { margin: 0 0 .7rem; line-height: 1.75 }
 .add { padding: .6rem 1.4rem; border: 2px solid var(--edge); border-radius: 12px; background: var(--back); font-weight: 700 } .add:hover { border-color: var(--good) } .add[aria-pressed=true] { border-color: var(--new); background: var(--new-back); color: var(--new) }
 
@@ -97,3 +98,5 @@ details.part { margin-top: 1.5rem; border-block: 1px solid var(--line) } summary
 }
 @media print { nav { display: none } body { display: block } }
 @media (max-width: 640px) { .shots { grid-template-columns: 1fr } }
+main table code { overflow-wrap: break-word }
+@media (max-width: 34rem) { .notes.small { grid-template-columns: 1fr } }
